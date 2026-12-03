@@ -2,7 +2,8 @@
 // that PaddleOCR + the parser read the test receipt correctly.
 import { chromium } from 'playwright';
 const base = 'http://localhost:8000/';
-const browser = await chromium.launch();
+// GitHub's Ubuntu runners already have Google Chrome installed, so nothing has to be downloaded.
+const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch());
 const page = await browser.newPage();
 const errors = [];
 page.on('pageerror', e => errors.push('pageerror: ' + e.message));
