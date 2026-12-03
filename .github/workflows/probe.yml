@@ -9,11 +9,42 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
       - run: |
-          mkdir p && cd p && npm init -y >/dev/null && npm i ppu-paddle-ocr onnxruntime-web jsqr qrcode-generator --no-audit --no-fund 2>&1 | tail -3
-          echo "=== versions"; node -e "for (const p of ['ppu-paddle-ocr','onnxruntime-web','jsqr','qrcode-generator']) console.log(p, require('./node_modules/'+p+'/package.json').version)"
-          echo "=== pkg.json"; cat node_modules/ppu-paddle-ocr/package.json
-          echo "=== files"; find node_modules/ppu-paddle-ocr -type f | grep -v node_modules/ppu-paddle-ocr/node_modules | head -80
-          echo "=== catalogue"; f=$(find node_modules/ppu-paddle-ocr -name 'model-catalogue*' | head -3); for x in $f; do echo "--- $x"; cat $x | head -c 6000; echo; done
-          echo "=== types"; for x in $(find node_modules/ppu-paddle-ocr -name '*.d.ts' | grep -iE 'interface|types|service|index' | head -8); do echo "--- $x"; head -c 5000 $x; echo; done
-          echo "=== ppu-ocv"; cat node_modules/ppu-ocv/package.json 2>/dev/null | head -40
-          echo "=== ort dist"; ls node_modules/onnxruntime-web/dist | head -60
+          mkdir p && cd p && npm init -y >/dev/null && npm i ppu-paddle-ocr onnxruntime-node onnxruntime-web --no-audit --no-fund 2>&1 | tail -2
+          echo "=== base result types"; find node_modules/ppu-paddle-ocr/core -name 'base-paddle-ocr.service.d.ts' -exec head -c 4000 {} \;
+          echo; echo "=== PaddleOptions"; grep -n -A40 'export type PaddleOptions' node_modules/ppu-paddle-ocr/interface.d.ts | head -70
+          echo "=== RecognizeOptions"; grep -n -A25 'export type RecognizeOptions' node_modules/ppu-paddle-ocr/interface.d.ts | head -30
+          echo "=== latin url"; grep -o 'V5_LATIN_MOBILE_MODEL=[^;]*;' node_modules/ppu-paddle-ocr/model-catalogue.js
+          echo "=== web index"; head -c 1500 node_modules/ppu-paddle-ocr/web/index.js; echo
+          echo "=== web initialize"; grep -o '.\{0,300\}wasmPaths.\{0,300\}' -r node_modules/ppu-paddle-ocr/web | head -5
+          echo "=== web opencv"; grep -o '.\{0,200\}opencv.\{0,200\}' node_modules/ppu-paddle-ocr/web/paddle-ocr.service.web.js | head -5
+          pip install pillow -q 2>&1 | tail -1
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          import glob
+          f = ImageFont.truetype(glob.glob('/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf')[0], 26)
+          rows = ["RIMI Mustamäe","Reg.kood 10263574","Kehtib kuni 02.12.26","Piim 2,5% 1L        1,29 A","Rukkileib Õie       2,15 A","Šokolaad Äädikas    3,49 A","Banaan","1,234 kg x 1,29      1,59 A","Allahindlus         -0,30","VAHESUMMA           8,22","KM 22%              1,48","KOKKU EUR           8,22","Kaardimakse         8,22","30.11.2026 14:22"]
+          im = Image.new('L',(620,60+len(rows)*40),235); d=ImageDraw.Draw(im)
+          for i,r in enumerate(rows): d.text((30,30+i*40), r, font=f, fill=40)
+          im = im.rotate(1.5, expand=True, fillcolor=235)
+          im.save('receipt.png')
+          PY
+          cat > t.mjs <<'JS'
+          import fs from 'node:fs';
+          import { PaddleOcrService, V6_SMALL_MODEL, V5_LATIN_MOBILE_MODEL, V6_TINY_MODEL } from 'ppu-paddle-ocr';
+          const buf = fs.readFileSync('receipt.png');
+          const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+          for (const [name, model] of [['v6small', V6_SMALL_MODEL], ['v5latin', V5_LATIN_MOBILE_MODEL], ['v6tiny', V6_TINY_MODEL]]) {
+            try {
+              const s = new PaddleOcrService({ model });
+              await s.initialize();
+              const t0 = Date.now();
+              const r = await s.recognize(ab);
+              console.log('=== RESULT', name, Date.now() - t0, 'ms');
+              console.log(JSON.stringify(r, (k, v) => typeof v === 'number' ? Math.round(v * 100) / 100 : v).slice(0, 2500));
+              console.log('--- text\n' + r.text);
+              await s.destroy?.();
+            } catch (e) { console.log('=== FAIL', name, e && e.stack || e); }
+          }
+          JS
+          node t.mjs 2>&1 | grep -v '^\s*$' | head -150
+          echo "=== sizes"; for u in detection/ort/PP-OCRv6_small_det.ort recognition/ort/PP-OCRv6_small_rec.ort recognition/ppocrv6_dict.txt; do curl -sIL https://huggingface.co/snowfluke/ppu-paddle-ocr-models/resolve/main/$u | grep -i '^content-length' | tail -1; done
