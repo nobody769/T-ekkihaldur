@@ -40,7 +40,13 @@ let month = today().slice(0, 7);
 const people = () => Object.entries(house?.people || {}).sort((a, b) => (a[1].added || 0) - (b[1].added || 0));
 const myPid = () => house?.members?.[user?.uid];
 const nameOfPid = pid => house?.people?.[pid]?.name || '?';
-const colorOf = pid => COLORS[Math.max(0, people().findIndex(([id]) => id === pid)) % COLORS.length];
+const PALETTE = ['#6d93ff', '#ffa14a', '#43c987', '#d070e0', '#ff5a4f', '#f2c94c', '#2dd4d4', '#f472b6'];
+const colorOf = pid => {
+  const c = house?.people?.[pid]?.color;
+  if (c && /^#[0-9a-fA-F]{6}$/.test(c)) return c;
+  return PALETTE[Math.max(0, people().findIndex(([id]) => id === pid)) % PALETTE.length];
+};
+const GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>';
 const inviteLink = () => new URL(`./#liitu=${hid}`, location.href).href;
 
 // Every screen is a step in the browser history, so the phone's back button / swipe goes back one
@@ -61,7 +67,7 @@ addEventListener('popstate', e => {
   let v = e.state?.v || (hid ? 'home' : 'welcome');
   if (v === 'reading' || (v === 'review' && !draft)) v = 'home';
   if (v === 'pick' && !house) v = hid ? 'home' : 'welcome';
-  if (['home', 'list', 'invite', 'stats'].includes(v) && !myPid()) v = hid ? 'loading' : 'welcome';
+  if (['home', 'list', 'invite', 'stats', 'settings'].includes(v) && !myPid()) v = hid ? 'loading' : 'welcome';
   if (v !== 'review') draft = null;
   view = v; openId = e.state?.openId || null;
   render(); window.scrollTo(0, 0);
@@ -70,11 +76,11 @@ const slip = html => { app.innerHTML = `<div class="slip">${html}</div>`; };
 
 function render() {
   const f = {
-    loading: () => slip(`<h1>Tšekkihaldur</h1><p class="sub">Laadin…</p>`),
+    loading: () => { app.innerHTML = '<div class="splash"><img src="icon-192.png" alt=""><b>Tšekkihaldur</b><span class="spin"></span></div>'; },
     offline: () => slip(`<h1>Tšekkihaldur</h1><p class="sub">Ei saa ühendust. Kontrolli internetti, rakendus proovib ise uuesti.</p>`),
     noconfig: () => slip(`<h1>Seadistamata</h1><p class="sub">Firebase'i andmed puuduvad failis <span class="mono">web/firebase-config.js</span>. Vaata README juhiseid.</p>`),
     welcome: renderWelcome, create: renderCreate, scan: renderScan, pick: renderPick, invite: renderInvite, lost: renderLost,
-    home: renderHome, reading: renderReading, review: renderReview, list: renderList, stats: renderStats,
+    home: renderHome, reading: renderReading, review: renderReview, list: renderList, stats: renderStats, settings: renderSettings,
   }[view];
   if (f) f();
 }
@@ -115,7 +121,7 @@ function listen() {
     house = s.data();
     if (!myPid()) { if (!s.metadata.fromCache) go('lost'); return; }
     if (['loading', 'lost', 'pick', 'welcome'].includes(view)) go('home');
-    else if (['home', 'list', 'stats'].includes(view)) render();
+    else if (['home', 'list', 'stats', 'settings'].includes(view)) render();
   }, e => { if (e.code === 'permission-denied') go('lost'); }));
   unsubs.push(onSnapshot(query(collection(db, 'households', hid, 'receipts'), orderBy('createdAt', 'desc'), limit(1000)), { includeMetadataChanges: true }, s => {
     receipts = s.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -242,26 +248,51 @@ function bindMonths() {
   app.querySelectorAll('[data-mon]').forEach(b => b.onclick = () => { month = shiftMonth(month, +b.dataset.mon); render(); });
 }
 function renderHome() {
-  slip(`<div class="top"><h1 style="margin:0">Tere, ${esc(nameOfPid(myPid()))}</h1></div>
-    <label class="cam">${CAM}<b>Pildista tšekk</b><span style="opacity:.75">Tasaselt, hea valgus, kogu tšekk kaadris</span><input type="file" accept="image/*" capture="environment" id="file"></label>
+  slip(`<div class="bar-top"><button class="icon-btn" id="set" aria-label="Seaded">${GEAR}</button></div>
+    <label class="cam">${CAM}<b>Pildista tšekk</b><input type="file" accept="image/*" capture="environment" id="file"></label>
     <div class="row"><button class="ghost" id="manual">Sisesta käsitsi</button><button class="ghost" id="gallery">Vali galeriist</button></div>
     <input type="file" accept="image/*" id="gfile" hidden>
     <div class="dash"></div>${totalsHtml()}
     <div class="row"><button class="ghost" id="all">Kõik tšekid (${receipts.length})</button><button class="ghost" id="stats">Statistika</button></div>
-    <div class="row"><button class="ghost" id="inv">Ühenda telefon (QR)</button></div>
-    ${people().length < 2 ? '<p class="note">Teine inimene pole veel liitunud – vajuta „Ühenda telefon”.</p>' : ''}
+    ${people().length < 2 ? '<p class="note">Teine inimene pole veel liitunud – Seaded → Ühenda telefon.</p>' : ''}
     ${loaded ? '' : '<p class="note">Sünkroniseerin…</p>'}`);
   const pick = inp => { const f = inp.files && inp.files[0]; inp.value = ''; if (f) readReceipt(f); };
   $('#file').onchange = e => pick(e.target);
   $('#gfile').onchange = e => pick(e.target);
   $('#gallery').onclick = () => $('#gfile').click();
-  $('#manual').onclick = () => { draft = { store: '', date: today(), total: '', items: [], photo: null, note: '' }; go('review'); };
+  $('#manual').onclick = () => { draft = { store: '', date: today(), total: '', items: [], photo: null, note: '', pid: myPid() }; go('review'); };
   $('#all').onclick = () => { openId = null; go('list'); };
-  $('#inv').onclick = () => go('invite');
   $('#stats').onclick = () => go('stats');
+  $('#set').onclick = () => go('settings');
   bindMonths();
   // Fetch the reading engine in the background so the first photo is quick.
   if (navigator.connection?.saveData !== true) setTimeout(() => initOcr().catch(() => {}), 1500);
+}
+
+/* ---------- settings ---------- */
+function renderSettings() {
+  const pid = myPid(), me = house.people[pid] || {};
+  const cur = colorOf(pid);
+  slip(`<div class="top"><h1 style="margin:0">Seaded</h1><button class="ghost small" id="back">Tagasi</button></div>
+    <label class="f">Sinu nimi<input id="nm" maxlength="24" value="${esc(me.name || '')}"></label>
+    <div class="row"><button class="ghost" id="savename">Salvesta nimi</button></div>
+    <h2>Sinu värv</h2>
+    <div class="swatches">${PALETTE.map(c => `<button data-col="${c}" class="${c === cur ? 'on' : ''}" style="background:${c}" aria-label="Värv ${c}"></button>`).join('')}</div>
+    <h2>Telefonid</h2>
+    <div class="sum">${people().map(([id, p]) => `<span><i class="chip" style="background:${colorOf(id)}"></i>${esc(p.name)}${id === pid ? ' (sina)' : ''}</span><span></span>`).join('')}</div>
+    <div class="row"><button id="inv">Ühenda telefon (QR)</button></div>
+    <p class="note">QR-koodiga saab liituda teine inimene või tagasi ühendada telefon, mis kaotas ühenduse.</p>`);
+  $('#back').onclick = back;
+  $('#inv').onclick = () => go('invite');
+  $('#savename').onclick = async () => {
+    const n = $('#nm').value.trim();
+    if (!n) return toast('Kirjuta nimi');
+    try { await updateDoc(doc(db, 'households', hid), { [`people.${pid}.name`]: n }); toast('Nimi salvestatud'); } catch (e) { toast('Ei õnnestunud: ' + (e.code || 'viga')); }
+  };
+  app.querySelectorAll('[data-col]').forEach(b => b.onclick = () => {
+    app.querySelectorAll('[data-col]').forEach(x => x.classList.toggle('on', x === b));
+    updateDoc(doc(db, 'households', hid), { [`people.${pid}.color`]: b.dataset.col }).catch(e => toast('Ei õnnestunud: ' + (e.code || 'viga')));
+  });
 }
 
 /* ---------- photo → text ---------- */
@@ -477,24 +508,6 @@ function renderStats() {
   const topShops = Object.entries(shops).sort((a, b) => b[1].sum - a[1].sum).slice(0, 8);
   const topProds = Object.values(prods).sort((a, b) => b.sum - a.sum).slice(0, 10);
 
-  // who owes whom if everything is split equally
-  let settle = '';
-  if (ppl.length >= 2 && total > 0) {
-    const fair = total / ppl.length;
-    const bal = ppl.map(([pid]) => ({ pid, d: per[pid].sum - fair }));
-    const debt = bal.filter(x => x.d < -0.005).sort((a, b) => a.d - b.d), cred = bal.filter(x => x.d > 0.005).sort((a, b) => b.d - a.d);
-    const lines = [];
-    let i = 0, j = 0;
-    const dd = debt.map(x => ({ ...x })), cc = cred.map(x => ({ ...x }));
-    while (i < dd.length && j < cc.length) {
-      const amt = Math.min(-dd[i].d, cc[j].d);
-      lines.push(`<div class="owe"><span><i class="chip" style="background:${colorOf(dd[i].pid)}"></i><b>${esc(nameOfPid(dd[i].pid))}</b> → <i class="chip" style="background:${colorOf(cc[j].pid)}"></i><b>${esc(nameOfPid(cc[j].pid))}</b></span><span class="amt">${eur(amt)}</span></div>`);
-      dd[i].d += amt; cc[j].d -= amt;
-      if (dd[i].d > -0.005) i++; if (cc[j].d < 0.005) j++;
-    }
-    settle = `<h2>Tasaarveldus</h2><p class="note" style="margin-top:0">Kui kõik ostud jagada võrdselt (${eur(fair)} inimese kohta):</p>${lines.join('') || '<p class="sub">Olete täpselt tasa.</p>'}`;
-  }
-
   const periodLabel = statsPeriod === 'm1' ? monthName(months[0]) : statsPeriod === 'all' ? 'kogu aeg' : `${monthName(months[0])} – ${monthName(months[months.length - 1])}`;
   slip(`<div class="top"><h1 style="margin:0">Statistika</h1><button class="ghost small" id="back">Tagasi</button></div>
     <div class="tabs">${PERIODS.map(([k, l]) => `<button data-per="${k}" class="${k === statsPeriod ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -516,8 +529,6 @@ function renderStats() {
       ${buckets.map(b => `<div class="col" title="${esc(b.key)}: ${eur(b.sum)}"><div class="stack" style="height:${(b.sum / maxB * 100).toFixed(1)}%">${ppl.map(([pid]) => b.by[pid] ? `<i style="flex:${b.by[pid]};background:${colorOf(pid)}"></i>` : '').join('')}</div><span>${esc(b.label)}</span></div>`).join('')}
     </div>
     <p class="note" style="margin-top:4px">Kõrgeim: ${eur(maxB === 1 && !total ? 0 : maxB)}</p>
-
-    ${settle}
 
     <h2>Poed</h2>
     ${topShops.length ? `<table class="tbl"><thead><tr><th>Pood</th><th>Korda</th><th>Summa</th></tr></thead><tbody>${topShops.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${v.n}</td><td class="amt">${eur(v.sum)}</td></tr>`).join('')}</tbody></table>` : '<p class="sub">Andmeid pole.</p>'}
