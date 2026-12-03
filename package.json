@@ -1,0 +1,14 @@
+{
+  "name": "tsekkihaldur",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": {
+    "firebase": "^10.14.1",
+    "tesseract.js": "5.1.1",
+    "tesseract.js-core": "5.1.1",
+    "@tesseract.js-data/est": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0"
+  },
+  "devDependencies": { "esbuild": "^0.24.0" }
+}

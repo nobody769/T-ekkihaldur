@@ -1,0 +1,21 @@
+rules_version = '2';
+
+// Only these two accounts can read or write anything, and only after verifying their email.
+// Everyone else (including someone who finds the website) gets nothing.
+// Put your and your friend's email here (lowercase), then paste this whole file into
+// Firebase console → Firestore Database → Rules → Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function allowed() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in [
+          'SINU_EMAIL@gmail.com',
+          'SÕBRA_EMAIL@icloud.com'
+        ];
+    }
+    match /{document=**} {
+      allow read, write: if allowed();
+    }
+  }
+}
