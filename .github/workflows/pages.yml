@@ -17,6 +17,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,6 +27,7 @@ jobs:
       - run: npm run build
 
       - name: Test in a real browser (app starts, receipt is read correctly)
+        timeout-minutes: 8
         run: |
           pip install -q pillow
           rm -rf /tmp/site && cp -r _site /tmp/site
