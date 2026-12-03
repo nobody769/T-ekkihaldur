@@ -86,7 +86,11 @@ function findStore(rs) {
     const c = chains.find(x => up.includes(x));
     if (c) return c.toLowerCase().replace(/(^|\s)\S/g, ch => ch.toUpperCase());
   }
-  return (rs.slice(0, 3).find(r => letters(r) >= 3) || '').trim().slice(0, 40);
+  // No known chain: take the first header row that looks like a name, not a code/address/phone.
+  const junk = /^(REG|KMKR|KM\b|TEL|E-?POST|WWW|HTTP|AADRESS|KASSA|TŠEKK|TSEKK|ARVE|KVIITUNG|KLIENT|\d)/i;
+  const company = rs.slice(0, 6).find(r => /(^|\s)(AS|OÜ|OU|MTÜ|UAB|SIA|OY)\.?(\s|$)/.test(r) && !junk.test(r.trim()));
+  const pick = company || rs.slice(0, 6).find(r => letters(r) >= 3 && !junk.test(r.trim()) && (r.match(/\d/g) || []).length <= r.length / 3);
+  return (pick || '').replace(/(^|\s)(AS|OÜ|OU)\.?(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
 }
 
 const pad = n => String(n).padStart(2, '0');

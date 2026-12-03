@@ -57,3 +57,6 @@ td.x button{min-height:40px;width:40px;padding:0;background:transparent;color:va
 .note{font-size:13px;color:var(--mute);margin-top:14px}
 .link{background:none;color:var(--mute);font-weight:400;text-decoration:underline;min-height:44px;width:auto;padding:0}
 [hidden]{display:none!important}
+.mnav{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:19px}
+.mnav b{text-transform:capitalize;text-align:center;flex:1}
+.mnav button{width:48px;font-size:24px;padding:0}

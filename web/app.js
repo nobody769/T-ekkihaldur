@@ -35,6 +35,7 @@ const store = {
 let auth, db, user = null, hid = null, house = null;
 let receipts = [], loaded = false, unsubs = [];
 let view = 'loading', draft = null, openId = null, busy = false, stopScan = null, pendingCode = null;
+let month = today().slice(0, 7);
 
 const people = () => Object.entries(house?.people || {}).sort((a, b) => (a[1].added || 0) - (b[1].added || 0));
 const myPid = () => house?.members?.[user?.uid];
@@ -42,7 +43,29 @@ const nameOfPid = pid => house?.people?.[pid]?.name || '?';
 const colorOf = pid => COLORS[Math.max(0, people().findIndex(([id]) => id === pid)) % COLORS.length];
 const inviteLink = () => new URL(`./#liitu=${hid}`, location.href).href;
 
-function go(v) { if (stopScan && v !== 'scan') { stopScan(); stopScan = null; } view = v; render(); window.scrollTo(0, 0); }
+// Every screen is a step in the browser history, so the phone's back button / swipe goes back one
+// screen inside the app instead of leaving it. Start screens replace the history entry.
+const ROOT = new Set(['loading', 'offline', 'noconfig', 'welcome', 'home', 'lost']);
+function go(v, mode) {
+  if (stopScan && v !== 'scan') { stopScan(); stopScan = null; }
+  view = v;
+  mode = mode || (ROOT.has(v) ? 'replace' : 'push');
+  const st = { v, openId };
+  try { mode === 'push' ? history.pushState(st, '') : history.replaceState(st, ''); } catch {}
+  render(); window.scrollTo(0, 0);
+}
+/** In-app "Tagasi" buttons behave exactly like the phone's back gesture. */
+function back() { if (history.state && !ROOT.has(history.state.v)) history.back(); else go(hid ? 'home' : 'welcome'); }
+addEventListener('popstate', e => {
+  if (stopScan) { stopScan(); stopScan = null; }
+  let v = e.state?.v || (hid ? 'home' : 'welcome');
+  if (v === 'reading' || (v === 'review' && !draft)) v = 'home';
+  if (v === 'pick' && !house) v = hid ? 'home' : 'welcome';
+  if (['home', 'list', 'invite'].includes(v) && !myPid()) v = hid ? 'loading' : 'welcome';
+  if (v !== 'review') draft = null;
+  view = v; openId = e.state?.openId || null;
+  render(); window.scrollTo(0, 0);
+});
 const slip = html => { app.innerHTML = `<div class="slip">${html}</div>`; };
 
 function render() {
@@ -87,14 +110,14 @@ function stopListening() { unsubs.forEach(f => f()); unsubs = []; }
 function listen() {
   stopListening();
   go('loading');
-  unsubs.push(onSnapshot(doc(db, 'households', hid), s => {
+  unsubs.push(onSnapshot(doc(db, 'households', hid), { includeMetadataChanges: true }, s => {
     if (!s.exists()) { if (!s.metadata.fromCache) go('lost'); return; }
     house = s.data();
     if (!myPid()) { if (!s.metadata.fromCache) go('lost'); return; }
-    if (['loading', 'lost', 'pick', 'create', 'welcome'].includes(view)) go('home');
+    if (['loading', 'lost', 'pick', 'welcome'].includes(view)) go('home');
     else if (view === 'home' || view === 'list') render();
   }, e => { if (e.code === 'permission-denied') go('lost'); }));
-  unsubs.push(onSnapshot(query(collection(db, 'households', hid, 'receipts'), orderBy('createdAt', 'desc'), limit(1000)), s => {
+  unsubs.push(onSnapshot(query(collection(db, 'households', hid, 'receipts'), orderBy('createdAt', 'desc'), limit(1000)), { includeMetadataChanges: true }, s => {
     receipts = s.docs.map(d => ({ id: d.id, ...d.data() }));
     loaded = !s.metadata.fromCache || loaded;
     if (view === 'home' || view === 'list') render();
@@ -115,7 +138,7 @@ function renderCreate() {
   slip(`<h1>Mis su eesnimi on?</h1><p class="sub">Pärast saad teisele telefonile QR-koodi näidata.</p>
     <label class="f">Eesnimi<input id="nm" maxlength="24" autocomplete="given-name"></label>
     <div class="row"><button class="ghost" id="back">Tagasi</button><button id="ok">Edasi</button></div>`);
-  $('#back').onclick = () => go('welcome');
+  $('#back').onclick = back;
   $('#ok').onclick = async () => {
     const name = $('#nm').value.trim();
     if (!name || busy) { if (!name) toast('Kirjuta eesnimi'); return; }
@@ -123,7 +146,7 @@ function renderCreate() {
     const newHid = randomId(24), pid = randomId(10);
     try {
       await setDoc(doc(db, 'households', newHid), { people: { [pid]: { name, added: Date.now() } }, members: { [user.uid]: pid }, created: Date.now() });
-      hid = newHid; store.set(hid); listen(); go('invite');
+      hid = newHid; store.set(hid); listen(); go('invite', 'replace');
     } catch (e) { toast('Ei õnnestunud: ' + (e.code || 'viga')); }
     busy = false;
   };
@@ -141,7 +164,7 @@ function renderScan() {
     .catch(() => { const e = $('#camerr'); if (e) { e.hidden = false; e.textContent = 'Kaamerat ei saanud avada – vajuta „Pildista kood” või kleebi kood.'; } const v = $('#vid'); if (v) v.hidden = true; });
   $('#qrfile').onchange = async e => { const f = e.target.files[0]; if (!f) return; const t = await scanFile(f).catch(() => null); t ? found(t) : toast('Koodi ei leitud pildilt'); };
   $('#go').onclick = () => found($('#code').value);
-  $('#back').onclick = () => go(hid ? 'home' : 'welcome');
+  $('#back').onclick = back;
 }
 
 async function openInvite(code) {
@@ -177,7 +200,7 @@ function renderPick() {
   };
   app.querySelectorAll('[data-pid]').forEach(b => b.onclick = () => join(b.dataset.pid));
   $('#ok').onclick = () => { const n = $('#nm').value.trim(); if (!n) return toast('Kirjuta eesnimi'); join(randomId(10), n); };
-  $('#back').onclick = () => { hid = store.get(); go(hid ? 'home' : 'welcome'); };
+  $('#back').onclick = () => { hid = store.get(); back(); };
 }
 
 function renderInvite() {
@@ -187,7 +210,7 @@ function renderInvite() {
     <div style="background:#fff;padding:10px;border-radius:12px;max-width:320px;margin:0 auto">${qrSvg(link)}</div>
     <div class="row"><button class="ghost" id="share">Jaga linki</button><button class="ghost" id="copy">Kopeeri</button></div>
     <p class="note">Sama koodiga saab ka uuesti ühendada, kui telefon vahetub või rakendus kustub. Ära näita koodi võõrastele – see on teie andmete võti.</p>`);
-  $('#done').onclick = () => go('home');
+  $('#done').onclick = back;
   $('#share').onclick = () => navigator.share ? navigator.share({ title: 'Tšekkihaldur', text: 'Liitu meie tšekkidega', url: link }).catch(() => {}) : toast('Jagamine pole siin toetatud – kopeeri');
   $('#copy').onclick = () => navigator.clipboard?.writeText(link).then(() => toast('Kopeeritud')).catch(() => toast(link, 8000));
 }
@@ -199,15 +222,24 @@ function renderLost() {
 }
 
 /* ---------- home ---------- */
+const MONTHS = ['jaanuar', 'veebruar', 'märts', 'aprill', 'mai', 'juuni', 'juuli', 'august', 'september', 'oktoober', 'november', 'detsember'];
+const monthName = m => { const [y, mm] = m.split('-').map(Number); return `${MONTHS[mm - 1]} ${y}`; };
+const shiftMonth = (m, k) => { let [y, mm] = m.split('-').map(Number); mm += k; while (mm < 1) { mm += 12; y--; } while (mm > 12) { mm -= 12; y++; } return `${y}-${String(mm).padStart(2, '0')}`; };
 function monthTotals() {
-  const m = today().slice(0, 7), t = {};
+  const m = month, t = {};
   for (const [pid] of people()) t[pid] = 0;
   for (const r of receipts) if ((r.date || '').slice(0, 7) === m && r.pid in t) t[r.pid] += num(r.total);
   return t;
 }
 function totalsHtml() {
   const t = monthTotals();
-  return `<div class="sum"><b>Selle kuu ostud</b><span></span>${people().map(([pid, p]) => `<span><i class="chip" style="background:${colorOf(pid)}"></i>${esc(p.name)}</span><span class="amt">${money(t[pid] || 0)} €</span>`).join('')}</div>`;
+  const count = receipts.filter(r => (r.date || '').slice(0, 7) === month).length;
+  return `<div class="mnav"><button class="ghost small" data-mon="-1" aria-label="Eelmine kuu">‹</button><b>${esc(monthName(month))}</b><button class="ghost small" data-mon="1" aria-label="Järgmine kuu" ${month >= today().slice(0, 7) ? 'disabled' : ''}>›</button></div>
+    <p class="note" style="margin:2px 0 10px;text-align:center">${count} tšekki</p>
+    <div class="sum">${people().map(([pid, p]) => `<span><i class="chip" style="background:${colorOf(pid)}"></i>${esc(p.name)}</span><span class="amt">${money(t[pid] || 0)} €</span>`).join('')}</div>`;
+}
+function bindMonths() {
+  app.querySelectorAll('[data-mon]').forEach(b => b.onclick = () => { month = shiftMonth(month, +b.dataset.mon); render(); });
 }
 function renderHome() {
   slip(`<div class="top"><h1 style="margin:0">Tere, ${esc(nameOfPid(myPid()))}</h1></div>
@@ -226,6 +258,7 @@ function renderHome() {
   $('#manual').onclick = () => { draft = { store: '', date: today(), total: '', items: [], photo: null, note: '' }; go('review'); };
   $('#all').onclick = () => { openId = null; go('list'); };
   $('#inv').onclick = () => go('invite');
+  bindMonths();
   // Fetch the reading engine in the background so the first photo is quick.
   if (navigator.connection?.saveData !== true) setTimeout(() => initOcr().catch(() => {}), 1500);
 }
@@ -274,7 +307,7 @@ async function readReceipt(file) {
     console.error(e);
     draft.note = 'Teksti lugemine ebaõnnestus (esimesel korral on vaja internetti). Sisesta andmed käsitsi.';
   }
-  if (view === 'reading') go('review');
+  if (view === 'reading') go('review', 'replace');
 }
 
 function renderReading() {
@@ -282,7 +315,7 @@ function renderReading() {
     <img class="thumb" alt="Tšeki pilt" src="${esc(draft.photo)}">
     <div class="status"><span class="spin"></span><span id="st">Loen tšekki…</span></div><div class="bar"><i id="bar"></i></div>
     <div class="row"><button class="ghost" id="stop">Katkesta</button></div>`);
-  $('#stop').onclick = () => { draft = null; go('home'); };
+  $('#stop').onclick = () => { draft = null; back(); };
 }
 
 /* ---------- review ---------- */
@@ -304,7 +337,7 @@ function renderReview() {
   $('#date').onchange = e => { if (e.target.value) { d.date = e.target.value; $('#dshow').textContent = showDate(d.date); } };
   $('#total').oninput = e => { d.total = e.target.value; checkSum(); };
   $('#addit').onclick = () => { d.items.push({ name: '', price: '' }); drawItems(); $('#items tr:last-child input')?.focus(); };
-  $('#cancel').onclick = () => { draft = null; go('home'); };
+  $('#cancel').onclick = () => { draft = null; back(); };
   $('#save').onclick = saveReceipt;
 }
 function drawItems() {
@@ -333,7 +366,8 @@ function saveReceipt() {
   b.commit().catch(e => toast('Salvestamine ebaõnnestus: ' + (e.code || 'viga')));
   draft = null;
   toast(`Salvestatud ✓ ${money(total)} €`);
-  go('home');
+  month = (d.date || today()).slice(0, 7);
+  back();
 }
 
 /* ---------- list + detail ---------- */
@@ -344,8 +378,9 @@ function renderList() {
     ${totalsHtml()}<div class="dash"></div>
     <div>${receipts.length ? receipts.map(x => `<button class="it" data-id="${esc(x.id)}"><span><i class="chip" style="background:${colorOf(x.pid)}"></i>${esc(x.store || 'Tšekk')}</span><span class="amt">${money(num(x.total))} €</span><small>${esc(showDate(x.date))} · ${esc(nameOfPid(x.pid))} · ${(x.items || []).length} rida</small></button>`).join('')
       : '<p class="sub">Tšekke veel pole.</p>'}</div>`);
-  $('#back').onclick = () => go('home');
-  app.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { openId = b.dataset.id; render(); window.scrollTo(0, 0); });
+  bindMonths();
+  $('#back').onclick = back;
+  app.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { openId = b.dataset.id; go('list', 'push'); });
 }
 function renderDetail(r) {
   slip(`<div class="top"><span><i class="chip" style="background:${colorOf(r.pid)}"></i><b>${esc(nameOfPid(r.pid))}</b> maksis</span><button class="ghost small" id="back">Tagasi</button></div>
@@ -354,7 +389,7 @@ function renderDetail(r) {
     <table><tbody>${(r.items || []).map(it => `<tr><td>${esc(it.name)}</td><td class="amt">${money(num(it.price))}</td></tr>`).join('')}</tbody></table>
     <div class="tot"><span>KOKKU</span><span class="amt">${money(num(r.total))} €</span></div>
     <div class="row"><button class="danger" id="del">Kustuta tšekk</button></div>`);
-  $('#back').onclick = () => { openId = null; render(); };
+  $('#back').onclick = back;
   if (r.hasPhoto) getDoc(doc(db, 'households', hid, 'photos', r.id)).then(s => {
     const src = s.exists() ? String(s.data().data || '') : '';
     const img = $('#ph');
@@ -364,7 +399,7 @@ function renderDetail(r) {
     const b = writeBatch(db);
     b.delete(doc(db, 'households', hid, 'receipts', r.id)); b.delete(doc(db, 'households', hid, 'photos', r.id));
     b.commit().catch(e => toast('Kustutamine ebaõnnestus: ' + (e.code || 'viga')));
-    openId = null; toast('Kustutatud'); render();
+    toast('Kustutatud'); back();
   });
 }
 function confirmBox(text, yes) {
