@@ -69,3 +69,23 @@ td.x button{min-height:40px;width:40px;padding:0;background:transparent;color:va
 .payer{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
 .payer button{width:auto;min-height:44px;padding:8px 16px}
 .payer button.on{color:#fff}
+.tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;background:var(--bg);padding:4px;border-radius:12px;margin-top:6px}
+.tabs button{min-height:40px;padding:6px 4px;font-size:14px;background:transparent;color:var(--ink);border-radius:9px}
+.tabs button.on{background:var(--ink);color:var(--paper)}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:16px}
+.kpis div{background:var(--bg);border-radius:12px;padding:10px 10px 12px;display:flex;flex-direction:column;gap:2px}
+.kpis span{font-size:12px;color:var(--mute)}
+.kpis b{font-size:clamp(16px,5vw,22px);text-align:left}
+.share{margin:10px 0 4px}.share-h{display:flex;justify-content:space-between;gap:8px;font-size:16px}
+.share small{color:var(--mute);font-size:13px}
+.track{height:12px;background:var(--bg);border-radius:6px;overflow:hidden;margin:6px 0 2px}.track i{display:block;height:100%;border-radius:6px}
+.chart{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:2px;align-items:end;height:170px;padding-top:6px;border-bottom:2px solid var(--line)}
+.chart .col{height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;position:relative}
+.chart .stack{display:flex;flex-direction:column-reverse;border-radius:3px 3px 0 0;overflow:hidden;min-height:0}
+.chart .stack i{display:block;min-height:1px}
+.chart .col span{position:absolute;bottom:-20px;left:50%;transform:translateX(-50%);font-size:11px;color:var(--mute);white-space:nowrap}
+.chart+.note{margin-top:24px!important}
+.tbl{font-size:15px}.tbl th{text-align:left;font-size:12px;color:var(--mute);font-weight:600;padding:4px 2px;border-bottom:2px solid var(--line)}
+.tbl th:nth-child(n+2),.tbl td.n{text-align:right}.tbl td{padding:8px 2px}
+.tbl td:first-child{max-width:0;width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.owe{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;background:var(--bg);border-radius:12px;margin-top:6px;font-size:16px}

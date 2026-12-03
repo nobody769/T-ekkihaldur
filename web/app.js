@@ -61,7 +61,7 @@ addEventListener('popstate', e => {
   let v = e.state?.v || (hid ? 'home' : 'welcome');
   if (v === 'reading' || (v === 'review' && !draft)) v = 'home';
   if (v === 'pick' && !house) v = hid ? 'home' : 'welcome';
-  if (['home', 'list', 'invite'].includes(v) && !myPid()) v = hid ? 'loading' : 'welcome';
+  if (['home', 'list', 'invite', 'stats'].includes(v) && !myPid()) v = hid ? 'loading' : 'welcome';
   if (v !== 'review') draft = null;
   view = v; openId = e.state?.openId || null;
   render(); window.scrollTo(0, 0);
@@ -74,7 +74,7 @@ function render() {
     offline: () => slip(`<h1>Tšekkihaldur</h1><p class="sub">Ei saa ühendust. Kontrolli internetti, rakendus proovib ise uuesti.</p>`),
     noconfig: () => slip(`<h1>Seadistamata</h1><p class="sub">Firebase'i andmed puuduvad failis <span class="mono">web/firebase-config.js</span>. Vaata README juhiseid.</p>`),
     welcome: renderWelcome, create: renderCreate, scan: renderScan, pick: renderPick, invite: renderInvite, lost: renderLost,
-    home: renderHome, reading: renderReading, review: renderReview, list: renderList,
+    home: renderHome, reading: renderReading, review: renderReview, list: renderList, stats: renderStats,
   }[view];
   if (f) f();
 }
@@ -115,12 +115,12 @@ function listen() {
     house = s.data();
     if (!myPid()) { if (!s.metadata.fromCache) go('lost'); return; }
     if (['loading', 'lost', 'pick', 'welcome'].includes(view)) go('home');
-    else if (view === 'home' || view === 'list') render();
+    else if (['home', 'list', 'stats'].includes(view)) render();
   }, e => { if (e.code === 'permission-denied') go('lost'); }));
   unsubs.push(onSnapshot(query(collection(db, 'households', hid, 'receipts'), orderBy('createdAt', 'desc'), limit(1000)), { includeMetadataChanges: true }, s => {
     receipts = s.docs.map(d => ({ id: d.id, ...d.data() }));
     loaded = !s.metadata.fromCache || loaded;
-    if (view === 'home' || view === 'list') render();
+    if (['home', 'list', 'stats'].includes(view)) render();
   }, () => {}));
 }
 
@@ -247,7 +247,7 @@ function renderHome() {
     <div class="row"><button class="ghost" id="manual">Sisesta käsitsi</button><button class="ghost" id="gallery">Vali galeriist</button></div>
     <input type="file" accept="image/*" id="gfile" hidden>
     <div class="dash"></div>${totalsHtml()}
-    <div class="row"><button class="ghost" id="all">Kõik tšekid (${receipts.length})</button></div>
+    <div class="row"><button class="ghost" id="all">Kõik tšekid (${receipts.length})</button><button class="ghost" id="stats">Statistika</button></div>
     <div class="row"><button class="ghost" id="inv">Ühenda telefon (QR)</button></div>
     ${people().length < 2 ? '<p class="note">Teine inimene pole veel liitunud – vajuta „Ühenda telefon”.</p>' : ''}
     ${loaded ? '' : '<p class="note">Sünkroniseerin…</p>'}`);
@@ -258,6 +258,7 @@ function renderHome() {
   $('#manual').onclick = () => { draft = { store: '', date: today(), total: '', items: [], photo: null, note: '' }; go('review'); };
   $('#all').onclick = () => { openId = null; go('list'); };
   $('#inv').onclick = () => go('invite');
+  $('#stats').onclick = () => go('stats');
   bindMonths();
   // Fetch the reading engine in the background so the first photo is quick.
   if (navigator.connection?.saveData !== true) setTimeout(() => initOcr().catch(() => {}), 1500);
@@ -424,6 +425,109 @@ function renderDetail(r) {
     toast('Kustutatud'); back();
   });
 }
+
+/* ---------- statistics ---------- */
+let statsPeriod = 'm1';
+const PERIODS = [['m1', 'See kuu'], ['m3', '3 kuud'], ['y', 'Aasta'], ['all', 'Kokku']];
+const MON_SHORT = ['jaan', 'veebr', 'märts', 'apr', 'mai', 'juuni', 'juuli', 'aug', 'sept', 'okt', 'nov', 'dets'];
+const eur = n => `${money(n)} €`;
+
+function periodRange(p) {
+  const cur = today().slice(0, 7);
+  if (p === 'm1') return { from: cur + '-01', months: [cur] };
+  const back = p === 'm3' ? 2 : p === 'y' ? 11 : null;
+  if (back != null) { const months = []; for (let k = back; k >= 0; k--) months.push(shiftMonth(cur, -k)); return { from: months[0] + '-01', months }; }
+  const first = receipts.reduce((m, r) => (r.date && r.date.slice(0, 7) < m ? r.date.slice(0, 7) : m), cur);
+  const months = []; for (let m = first; m <= cur; m = shiftMonth(m, 1)) months.push(m);
+  return { from: '0000', months: months.slice(-24) };
+}
+
+function renderStats() {
+  const { from, months } = periodRange(statsPeriod);
+  const to = today();
+  const rs = receipts.filter(r => r.date && r.date >= from && r.date <= to);
+  const ppl = people();
+  const total = rs.reduce((a, r) => a + num(r.total), 0);
+  const per = Object.fromEntries(ppl.map(([pid]) => [pid, { sum: 0, n: 0 }]));
+  for (const r of rs) { if (per[r.pid]) { per[r.pid].sum += num(r.total); per[r.pid].n++; } }
+
+  // bars over time: days for one month, months otherwise
+  let buckets;
+  if (statsPeriod === 'm1') {
+    const [y, m] = months[0].split('-').map(Number), days = new Date(y, m, 0).getDate();
+    buckets = Array.from({ length: days }, (_, i) => ({ key: `${months[0]}-${String(i + 1).padStart(2, '0')}`, label: i % 5 === 0 || i === days - 1 ? String(i + 1) : '' }));
+  } else buckets = months.map(m => ({ key: m, label: MON_SHORT[+m.slice(5) - 1] }));
+  const keyLen = statsPeriod === 'm1' ? 10 : 7;
+  for (const b of buckets) { b.by = {}; b.sum = 0; }
+  const bIndex = Object.fromEntries(buckets.map((b, i) => [b.key, i]));
+  for (const r of rs) { const b = buckets[bIndex[r.date.slice(0, keyLen)]]; if (b) { b.by[r.pid] = (b.by[r.pid] || 0) + num(r.total); b.sum += num(r.total); } }
+  const maxB = Math.max(1, ...buckets.map(b => b.sum));
+
+  // shops and products
+  const shops = {}, prods = {};
+  for (const r of rs) {
+    const k = (r.store || 'Tundmatu').trim() || 'Tundmatu';
+    (shops[k] = shops[k] || { n: 0, sum: 0 }).n++; shops[k].sum += num(r.total);
+    for (const it of r.items || []) {
+      const name = String(it.name || '').trim(); if (!name || num(it.price) <= 0) continue;
+      const key = name.toLowerCase();
+      (prods[key] = prods[key] || { name, n: 0, sum: 0 }).n++; prods[key].sum += num(it.price);
+    }
+  }
+  const topShops = Object.entries(shops).sort((a, b) => b[1].sum - a[1].sum).slice(0, 8);
+  const topProds = Object.values(prods).sort((a, b) => b.sum - a.sum).slice(0, 10);
+
+  // who owes whom if everything is split equally
+  let settle = '';
+  if (ppl.length >= 2 && total > 0) {
+    const fair = total / ppl.length;
+    const bal = ppl.map(([pid]) => ({ pid, d: per[pid].sum - fair }));
+    const debt = bal.filter(x => x.d < -0.005).sort((a, b) => a.d - b.d), cred = bal.filter(x => x.d > 0.005).sort((a, b) => b.d - a.d);
+    const lines = [];
+    let i = 0, j = 0;
+    const dd = debt.map(x => ({ ...x })), cc = cred.map(x => ({ ...x }));
+    while (i < dd.length && j < cc.length) {
+      const amt = Math.min(-dd[i].d, cc[j].d);
+      lines.push(`<div class="owe"><span><i class="chip" style="background:${colorOf(dd[i].pid)}"></i><b>${esc(nameOfPid(dd[i].pid))}</b> → <i class="chip" style="background:${colorOf(cc[j].pid)}"></i><b>${esc(nameOfPid(cc[j].pid))}</b></span><span class="amt">${eur(amt)}</span></div>`);
+      dd[i].d += amt; cc[j].d -= amt;
+      if (dd[i].d > -0.005) i++; if (cc[j].d < 0.005) j++;
+    }
+    settle = `<h2>Tasaarveldus</h2><p class="note" style="margin-top:0">Kui kõik ostud jagada võrdselt (${eur(fair)} inimese kohta):</p>${lines.join('') || '<p class="sub">Olete täpselt tasa.</p>'}`;
+  }
+
+  const periodLabel = statsPeriod === 'm1' ? monthName(months[0]) : statsPeriod === 'all' ? 'kogu aeg' : `${monthName(months[0])} – ${monthName(months[months.length - 1])}`;
+  slip(`<div class="top"><h1 style="margin:0">Statistika</h1><button class="ghost small" id="back">Tagasi</button></div>
+    <div class="tabs">${PERIODS.map(([k, l]) => `<button data-per="${k}" class="${k === statsPeriod ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <p class="note" style="text-align:center;margin:8px 0 0;text-transform:capitalize">${esc(periodLabel)}</p>
+
+    <div class="kpis">
+      <div><span>Kokku</span><b class="amt">${eur(total)}</b></div>
+      <div><span>Tšekke</span><b>${rs.length}</b></div>
+      <div><span>Keskmine tšekk</span><b class="amt">${eur(rs.length ? total / rs.length : 0)}</b></div>
+    </div>
+
+    <h2>Kes maksis</h2>
+    ${ppl.map(([pid, p]) => { const v = per[pid], pct = total ? v.sum / total * 100 : 0; return `
+      <div class="share"><div class="share-h"><span><i class="chip" style="background:${colorOf(pid)}"></i>${esc(p.name)}</span><span class="amt">${eur(v.sum)} · ${Math.round(pct)}%</span></div>
+      <div class="track"><i style="width:${pct.toFixed(1)}%;background:${colorOf(pid)}"></i></div><small>${v.n} tšekki</small></div>`; }).join('')}
+
+    <h2>${statsPeriod === 'm1' ? 'Päevade kaupa' : 'Kuude kaupa'}</h2>
+    <div class="chart" style="--n:${buckets.length}">
+      ${buckets.map(b => `<div class="col" title="${esc(b.key)}: ${eur(b.sum)}"><div class="stack" style="height:${(b.sum / maxB * 100).toFixed(1)}%">${ppl.map(([pid]) => b.by[pid] ? `<i style="flex:${b.by[pid]};background:${colorOf(pid)}"></i>` : '').join('')}</div><span>${esc(b.label)}</span></div>`).join('')}
+    </div>
+    <p class="note" style="margin-top:4px">Kõrgeim: ${eur(maxB === 1 && !total ? 0 : maxB)}</p>
+
+    ${settle}
+
+    <h2>Poed</h2>
+    ${topShops.length ? `<table class="tbl"><thead><tr><th>Pood</th><th>Korda</th><th>Summa</th></tr></thead><tbody>${topShops.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${v.n}</td><td class="amt">${eur(v.sum)}</td></tr>`).join('')}</tbody></table>` : '<p class="sub">Andmeid pole.</p>'}
+
+    <h2>Enim raha läks</h2>
+    ${topProds.length ? `<table class="tbl"><thead><tr><th>Toode</th><th>Korda</th><th>Summa</th></tr></thead><tbody>${topProds.map(v => `<tr><td>${esc(v.name)}</td><td class="n">${v.n}</td><td class="amt">${eur(v.sum)}</td></tr>`).join('')}</tbody></table>` : '<p class="sub">Ridadega tšekke pole.</p>'}`);
+  $('#back').onclick = back;
+  app.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { statsPeriod = b.dataset.per; render(); });
+}
+
 function confirmBox(text, yes) {
   const m = document.createElement('div'); m.className = 'modal';
   m.innerHTML = `<div class="slip"><h2 style="margin-top:0">${esc(text)}</h2><div class="row"><button class="ghost" data-n>Jäta alles</button><button class="danger" data-y>Kustuta</button></div></div>`;
