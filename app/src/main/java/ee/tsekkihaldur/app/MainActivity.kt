@@ -115,6 +115,11 @@ class MainActivity : AppCompatActivity() {
     private fun money(v: Double) = String.format(et, "%.2f", v)
     private fun num(s: String) = s.replace(" ", "").replace(',', '.').toDoubleOrNull() ?: 0.0
     private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    /** Dates are stored as YYYY-MM-DD (sorts and groups by month easily) but always shown as DD.MM.YYYY. */
+    private fun showDate(iso: String): String {
+        val m = Regex("""(\d{4})-(\d{2})-(\d{2})""").matchEntire(iso.trim()) ?: return iso
+        return "${m.groupValues[3]}.${m.groupValues[2]}.${m.groupValues[1]}"
+    }
     private fun colorOf(name: String?) = personColors[max(0, Store.people.indexOf(name)) % personColors.size]
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
@@ -340,8 +345,22 @@ class MainActivity : AppCompatActivity() {
 
         add(text("Pood", 13f, mute), 16)
         add(input(d.store, "nt Rimi").also { e -> onChange(e) { d.store = it } }, 0)
-        add(text("Kuupäev (AAAA-KK-PP)", 13f, mute), 12)
-        add(input(d.date, today(), InputType.TYPE_CLASS_DATETIME).also { e -> onChange(e) { d.date = it } }, 0)
+        add(text("Kuupäev", 13f, mute), 12)
+        add(button(showDate(d.date), outline = true, height = 48, size = 18f) {}.also { b ->
+            b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            b.setPadding(dp(14), 0, dp(14), 0)
+            b.setOnClickListener {
+                val p = d.date.split("-").mapNotNull { it.toIntOrNull() }
+                val c = java.util.Calendar.getInstance()
+                val y = p.getOrNull(0) ?: c.get(java.util.Calendar.YEAR)
+                val mo = (p.getOrNull(1) ?: (c.get(java.util.Calendar.MONTH) + 1)) - 1
+                val day = p.getOrNull(2) ?: c.get(java.util.Calendar.DAY_OF_MONTH)
+                android.app.DatePickerDialog(this, { _, yy, mm, dd ->
+                    d.date = String.format(Locale.US, "%04d-%02d-%02d", yy, mm + 1, dd)
+                    b.text = showDate(d.date)
+                }, y, mo, day).show()
+            }
+        }, 4)
 
         add(text("Read", 22f, ink, true), 22)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -423,7 +442,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { showDetail(r) }
                 addView(row(personTag(r.buyer, "  ${r.store.ifEmpty { "Tšekk" }}"),
                     text("${money(r.total)} €", 18f, ink, true).apply { gravity = Gravity.END }, weights = floatArrayOf(1f, 0f)))
-                addView(text("${r.date} · ${r.buyer} · ${r.items.size} rida", 14f, mute))
+                addView(text("${showDate(r.date)} · ${r.buyer} · ${r.items.size} rida", 14f, mute))
             }
             add(item, 0)
             box.addView(View(this).apply { setBackgroundColor(line) }, lp(0).apply { height = dp(1) })
@@ -434,7 +453,7 @@ class MainActivity : AppCompatActivity() {
         clear("detail")
         add(row(personTag(r.buyer, " maksis"), button("Tagasi", outline = true, height = 44, size = 15f) { showList() }, weights = floatArrayOf(1f, 0f)), 0)
         add(title(r.store.ifEmpty { "Tšekk" }), 14)
-        add(text(r.date, 15f, mute), 2)
+        add(text(showDate(r.date), 15f, mute), 2)
         r.photo?.let { File(Store.photoDir, it) }?.takeIf { it.exists() }?.let { f ->
             add(ImageView(this).apply {
                 setImageBitmap(BitmapFactory.decodeFile(f.path)); scaleType = ImageView.ScaleType.FIT_CENTER

@@ -113,17 +113,49 @@ object ReceiptParser {
         return rows.take(3).firstOrNull { r -> r.count { it.isLetter() } >= 3 }?.trim()?.take(40) ?: ""
     }
 
+    private val timeRe = Regex("""(?<!\d)([01]?\d|2[0-3])[:.][0-5]\d(?!\d)""")
+    private val validRe = Regex("""\b(KEHTIB|KEHTIV|KUNI|PARIM ENNE|AEGUB|VALID)\b""")
+
+    /**
+     * A receipt can hold several date-like strings (bonus validity, card expiry, codes that happen
+     * to look like 2.12.26). Every candidate is scored, and the real purchase date is the one that
+     * has a 4-digit year, sits next to a clock time, isn't in the future and isn't marked "valid until".
+     */
     private fun findDate(rows: List<String>): String? {
+        val cal = java.util.Calendar.getInstance()
+        val today = "%04d-%02d-%02d".format(cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))
+        val yearAgo = "%04d".format(cal.get(java.util.Calendar.YEAR) - 1) + today.substring(4)
+
+        data class Cand(val iso: String, val score: Int)
+        val cands = mutableListOf<Cand>()
         for (row in rows) {
-            isoRe.find(row)?.let { return "${it.groupValues[1]}-${it.groupValues[2]}-${it.groupValues[3]}" }
-            dateRe.find(row)?.let {
+            val up = row.uppercase()
+            val hasTime = timeRe.findAll(row).any { t -> dateRe.findAll(row).none { it.range.contains(t.range.first) } }
+            fun score(iso: String, fourDigit: Boolean): Int {
+                var s = 0
+                if (fourDigit) s += 2
+                if (hasTime) s += 3
+                s += if (iso <= today) 3 else -10
+                if (iso >= yearAgo) s += 1
+                if (validRe.containsMatchIn(up)) s -= 6
+                return s
+            }
+            isoRe.findAll(row).forEach {
+                val iso = "${it.groupValues[1]}-${it.groupValues[2]}-${it.groupValues[3]}"
+                cands.add(Cand(iso, score(iso, true)))
+            }
+            dateRe.findAll(row).forEach {
                 val d = it.groupValues[1].toInt()
                 val mo = it.groupValues[2].toInt()
                 var y = it.groupValues[3].toInt()
+                val four = it.groupValues[3].length == 4
                 if (y < 100) y += 2000
-                if (d in 1..31 && mo in 1..12 && y in 2000..2099) return "%04d-%02d-%02d".format(y, mo, d)
+                if (d in 1..31 && mo in 1..12 && y in 2000..2099) {
+                    val iso = "%04d-%02d-%02d".format(y, mo, d)
+                    cands.add(Cand(iso, score(iso, four)))
+                }
             }
         }
-        return null
+        return cands.maxByOrNull { it.score }?.iso
     }
 }
