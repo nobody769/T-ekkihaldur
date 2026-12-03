@@ -25,13 +25,14 @@ const chains = ['RIMI', 'SELVER', 'PRISMA', 'MAXIMA', 'LIDL', 'COOP', 'KONSUM', 
 
 const letters = s => (s.match(/\p{L}/gu) || []).length;
 // fix typical reader slips: "A1lahindlus" → "Allahindlus", "1" between letters → "l"
-const fixText = s => s.replace(/(\p{L})1(?=\p{L})/gu, '$1l').replace(/\bA1l/g, 'All');
-const vatLineRe = /^[A-Z]?\s*=\s*\d+[.,]\d+\s*%/;
+const fixText = s => s.replace(/\bA[1Il|]{2}ahind/gi, 'Allahind').replace(/(\p{L})11(?=\p{L})/gu, '$1ll')
+  .replace(/(\p{L})1(?=\p{L})/gu, '$1l').replace(/\bA1l/g, 'All');
+const vatLineRe = /^[A-Z]?\s*=\s*\d+(?:[.,]\d+)?\s*%/;
 
 /** lines: [{text, x0, y0, x1, y1}] */
 /** Rows with the reader's confidence for the rightmost piece (where the price is). */
 function rowsDetailed(lines) {
-  const sorted = lines.filter(l => l.text && l.text.trim()).sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1));
+  const sorted = lines.filter(l => l.text && l.text.trim() && !(typeof l.conf === 'number' && l.conf < 0.6 && !/\d/.test(l.text))).sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1));
   const out = [];
   for (const l of sorted) {
     const cy = (l.y0 + l.y1) / 2, h = Math.max(1, l.y1 - l.y0);
@@ -72,7 +73,9 @@ export function parse(lines, now = new Date()) {
     const m = row.match(priceRe);
     const price = m ? priceOf(m) : null;
 
-    if (totalRe.test(up) && !up.includes('VAHESUMMA')) {
+    const discountRow = discountWords.some(w => up.includes(w));
+    if (discountRow && /KOKKU|KOKKU:|SUMMA/.test(up)) { pending = null; continue; }   // "Allahindlus kokku -0,50" = summary
+    if (totalRe.test(up) && !up.includes('VAHESUMMA') && !discountRow) {
       if (price != null) { total = Math.abs(price); break; }
       expectTotal = true; continue;
     }

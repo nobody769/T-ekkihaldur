@@ -36,5 +36,17 @@ check('maxima names', r.items.map(i => i.name).slice(0, 3), ['Lastevorst M&M, 30
 check('maxima discount name', r.items[7].name, 'Allahindlus (Lõpphind 1,99)');
 check('maxima count', r.items.length, 11);
 
+// Lidl: "Allahindlus kokku" must not be the total, Tasuda is
+r = parse(L([['Lidl Eesti OÜ'], ['A. H. Tammsaare tee 47, Tallinn'], ['Reg. nr. 14131773'], ['KMKR nr. EE101924962'], ['Tallinn Akadeemia tee 31 pood'],
+  ['7802687 UVIC Hiina pelmeen'], ['3,09 x 3 tk.', '9,27 A'], ['7805836 RAKVERE Pereviiner'], ['1,69 x 1 tk.', '1,69 A'], ['7604405 Seahakkliha jahuta'], ['1,99 x 1 tk.', '1,99 A'],
+  ['A11ahindlus', '-0,50'], ['KM KM-ta KM-ga'], ['A= 24% 2,41 10,04', '12,45'], ['Vahesumma', '12,95'], ['Allahindlus kokku', '-0,50'], ['Tasuda', '12,45'], ['Makstud (pangakaart)', '12,45']]), now);
+check('lidl total', r.total, 12.45);
+check('lidl rows', r.items.map(i => [i.name, i.price]), [['UVIC Hiina pelmeen', 9.27], ['RAKVERE Pereviiner', 1.69], ['Seahakkliha jahuta', 1.99], ['Allahindlus', -0.5]]);
+check('lidl store', r.store, 'Lidl');
+// see-through print (low confidence, no digits) is ignored
+r = parse([{ text: 'UVIC Hiina pelmeen', x0: 0, y0: 0, x1: 200, y1: 20, conf: 0.95 }, { text: 'sbiT', x0: 210, y0: 0, x1: 260, y1: 20, conf: 0.4 }, { text: '9,27 A', x0: 400, y0: 0, x1: 460, y1: 20, conf: 0.95 },
+  { text: 'Tasuda', x0: 0, y0: 30, x1: 100, y1: 50, conf: 0.95 }, { text: '9,27', x0: 400, y0: 30, x1: 460, y1: 50, conf: 0.95 }], now);
+check('see-through', r.items.map(i => i.name), ['UVIC Hiina pelmeen']);
+
 if (fails.length) { console.log('PARSER FAILS:\n' + fails.join('\n')); process.exit(1); }
 console.log('parser tests ok');
