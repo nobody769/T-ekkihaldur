@@ -97,3 +97,4 @@ td.x button{min-height:40px;width:40px;padding:0;background:transparent;color:va
 .swatches{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:8px}
 .swatches button{min-height:52px;border-radius:14px;padding:0}
 .swatches button.on{outline:3px solid var(--ink);outline-offset:2px}
+td.p input.guess{color:#ffa14a;border-bottom-color:#ffa14a}

@@ -24,6 +24,7 @@ jobs:
         with:
           node-version: "22"
       - run: npm install --no-audit --no-fund
+      - run: node ci/parser-test.mjs
       - run: npm run build
 
       - name: Test in a real browser (app starts, receipt is read correctly)

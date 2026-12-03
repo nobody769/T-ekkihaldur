@@ -26,7 +26,8 @@ const chains = ['RIMI', 'SELVER', 'PRISMA', 'MAXIMA', 'LIDL', 'COOP', 'KONSUM', 
 const letters = s => (s.match(/\p{L}/gu) || []).length;
 
 /** lines: [{text, x0, y0, x1, y1}] */
-export function rows(lines) {
+/** Rows with the reader's confidence for the rightmost piece (where the price is). */
+function rowsDetailed(lines) {
   const sorted = lines.filter(l => l.text && l.text.trim()).sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1));
   const out = [];
   for (const l of sorted) {
@@ -35,8 +36,18 @@ export function rows(lines) {
     if (last && Math.abs(cy - last.reduce((s, x) => s + (x.y0 + x.y1) / 2, 0) / last.length) < 0.55 * h) last.push(l);
     else out.push([l]);
   }
-  return out.map(r => r.sort((a, b) => a.x0 - b.x0).map(l => l.text.trim()).join(' ').replace(/\s+/g, ' '));
+  return out.map(r => {
+    r.sort((a, b) => a.x0 - b.x0);
+    const lastConf = r[r.length - 1].conf;
+    return { text: r.map(l => l.text.trim()).join(' ').replace(/\s+/g, ' '), conf: typeof lastConf === 'number' ? lastConf : 1 };
+  });
 }
+export const rows = lines => rowsDetailed(lines).map(r => r.text);
+
+// A price the reader only half got ("0.6", "0.6^", "0.~2"): the row is an item, the amount is unknown.
+const partialRe = /\s(-?\d{1,4}[.,]\d?)[^\s\d]{0,3}\s*[A-Za-z]?\s*$/;
+const SURE = 0.8;   // below this the reader itself isn't sure about the price
+const norm = s => String(s).toUpperCase().replace(/[^A-Z0-9ÕÄÖÜŠŽ]/g, '');
 
 function priceOf(m) {
   const v = parseFloat(m[1].replace(/\s/g, '').replace(',', '.'));
@@ -47,11 +58,11 @@ function priceOf(m) {
 const cleanName = s => s.replace(codeRe, '').replace(/\s+/g, ' ').trim().replace(/[:.*\-]+$/, '').trim().slice(0, 60);
 
 export function parse(lines, now = new Date()) {
-  const rs = rows(lines);
-  const items = [];
+  const rd = rowsDetailed(lines), rs = rd.map(r => r.text);
+  const items = [], orphans = [];
   let total = null, expectTotal = false, pending = null;
 
-  for (const row of rs) {
+  for (const { text: row, conf } of rd) {
     const up = row.toUpperCase();
     const m = row.match(priceRe);
     const price = m ? priceOf(m) : null;
@@ -65,21 +76,75 @@ export function parse(lines, now = new Date()) {
 
     if (vatRe.test(up) || skipWords.some(w => up.includes(w))) { pending = null; continue; }
 
-    if (!m || price == null) { pending = letters(row) >= 2 ? row : null; continue; }
+    if (!m || price == null) {
+      const pm = row.match(partialRe), pname = pm ? row.slice(0, pm.index).trim() : '';
+      if (pm && letters(pname) >= 2 && !qtyRe.test(pname)) {
+        if (pending) orphans.push(pending);
+        items.push({ name: cleanName(pname), price: null, hint: pm[1], partial: true }); pending = null; continue;
+      }
+      if (pending && items.length) orphans.push(pending);
+      pending = letters(row) >= 2 ? row : null; continue;
+    }
     if (Math.abs(price) >= 10000) continue;
 
     let name = row.slice(0, m.index).trim();
     if ((!name || qtyRe.test(name)) && pending) name = pending;
     else if (letters(name) < 2) continue;
+    else if (pending) orphans.push(pending);
 
     let value = price;
     if (discountWords.some(w => up.includes(w))) value = -Math.abs(value);
-    items.push({ name: cleanName(name), price: Math.round(value * 100) / 100 });
+    value = Math.round(value * 100) / 100;
+    if (conf < SURE) items.push({ name: cleanName(name), price: null, hint: String(Math.abs(value)) });
+    else items.push({ name: cleanName(name), price: value });
     pending = null;
   }
-  return { store: findStore(rs), date: findDate(rs, now), total, items, rows: rs };
+  if (pending) orphans.push(pending);
+  // A name row whose price was missing entirely: keep it if the same product appears with a price.
+  const names = new Set(items.map(it => norm(it.name)));
+  for (const o of orphans) { const n = cleanName(o); if (names.has(norm(n))) items.push({ name: n, price: null }); }
+
+  fillMissingPrices(items, total);
+  return { store: findStore(rs), date: findDate(rs, now), total, items: items.map(({ name, price, guessed }) => ({ name, price, guessed: !!guessed })), rows: rs };
 }
 
+const r2 = n => Math.round(n * 100) / 100;
+const sumKnown = items => r2(items.reduce((a, it) => a + (it.price ?? 0), 0));
+
+/**
+ * Reasons out unreadable prices, and leaves them empty when it can't be sure:
+ *  1. the same product elsewhere on the receipt with a clear price → probably the same price
+ *     (only if what was readable fits, e.g. "0.6" fits 0.62);
+ *  2. the rows must still add up to the total, otherwise those guesses are dropped;
+ *  3. one price missing → it is the total minus the others; several of the same product → split equally.
+ */
+function fillMissingPrices(items, total) {
+  const sure = {};
+  for (const it of items) if (it.price != null) (sure[norm(it.name)] ||= []).push(it.price);
+  for (const it of items) {
+    if (it.price != null) continue;
+    const list = sure[norm(it.name)];
+    if (!list) continue;
+    const counts = {}; for (const v of list) counts[v] = (counts[v] || 0) + 1;
+    const cand = +Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
+    const hint = (it.hint || '').replace(',', '.');
+    if (!it.partial || !hint || cand.toFixed(2).startsWith(hint)) { it.price = cand; it.guessed = true; }
+  }
+  if (total == null) return;
+  if (items.some(it => it.guessed) && Math.abs(sumKnown(items) - total) > 0.011 && items.every(it => it.price != null)) {
+    for (const it of items) if (it.guessed) { it.price = null; it.guessed = false; }
+  }
+  const unknown = items.filter(it => it.price == null);
+  const diff = r2(total - sumKnown(items));
+  if (!unknown.length || diff <= 0) return;
+  const fits = (it, v) => !it.partial || !it.hint || v.toFixed(2).startsWith(it.hint.replace(',', '.'));
+  if (unknown.length === 1) { if (fits(unknown[0], diff)) { unknown[0].price = diff; unknown[0].guessed = true; } return; }
+  const same = unknown.every(it => norm(it.name) === norm(unknown[0].name));
+  const per = r2(diff / unknown.length);
+  if (same && Math.abs(per * unknown.length - diff) < 0.011 && unknown.every(it => fits(it, per))) for (const it of unknown) { it.price = per; it.guessed = true; }
+}
+
+const cutCodes = s => s.replace(/\s+(REG|KMKR|KM)\b.*$/i, '').trim();
 function findStore(rs) {
   for (const row of rs.slice(0, 8)) {
     const up = row.toUpperCase();
@@ -90,7 +155,7 @@ function findStore(rs) {
   const junk = /^(REG|KMKR|KM\b|TEL|E-?POST|WWW|HTTP|AADRESS|KASSA|TŠEKK|TSEKK|ARVE|KVIITUNG|KLIENT|\d)/i;
   const company = rs.slice(0, 6).find(r => /(^|\s)(AS|OÜ|OU|MTÜ|UAB|SIA|OY)\.?(\s|$)/.test(r) && !junk.test(r.trim()));
   const pick = company || rs.slice(0, 6).find(r => letters(r) >= 3 && !junk.test(r.trim()) && (r.match(/\d/g) || []).length <= r.length / 3);
-  return (pick || '').replace(/(^|\s)(AS|OÜ|OU)\.?(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+  return cutCodes(pick || '').replace(/(^|\s)(AS|OÜ|OU)\.?(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
 }
 
 const pad = n => String(n).padStart(2, '0');

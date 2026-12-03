@@ -54,7 +54,7 @@ export async function readLines(canvas, onProgress) {
     for (const it of line) {
       const b = it.box || {};
       if (!it.text) continue;
-      out.push({ text: it.text, x0: b.x, y0: b.y, x1: b.x + b.width, y1: b.y + b.height });
+      out.push({ text: it.text, x0: b.x, y0: b.y, x1: b.x + b.width, y1: b.y + b.height, conf: typeof it.confidence === 'number' ? it.confidence : 1 });
     }
   }
   return out;

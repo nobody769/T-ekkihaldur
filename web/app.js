@@ -347,14 +347,17 @@ async function readReceipt(file) {
   try {
     const lines = await readLines(canvasOf(bmp, 2000), onProgress);
     const p = parse(lines);
-    const sum = p.items.reduce((s, it) => s + it.price, 0);
+    const sum = p.items.reduce((s, it) => s + (it.price ?? 0), 0);
     const total = p.total ?? sum;
     draft.store = p.store; draft.date = p.date || today();
-    draft.items = p.items.map(it => ({ name: it.name, price: money(it.price) }));
+    draft.items = p.items.map(it => ({ name: it.name, price: it.price == null ? '' : money(it.price), guess: it.guessed }));
     draft.total = total ? money(total) : '';
+    const missing = p.items.filter(it => it.price == null).length, guessed = p.items.filter(it => it.guessed).length;
     draft.note = !lines.length ? 'Teksti ei leitud. Pildista uuesti või sisesta käsitsi.'
       : !p.items.length ? 'Ridu ei õnnestunud lugeda. Kontrolli summat ja lisa read käsitsi.'
-      : p.total == null ? 'Kogusummat ei leitud, kasutasin ridade summat.' : '';
+      : [p.total == null ? 'Kogusummat ei leitud, kasutasin ridade summat.' : '',
+         guessed ? `${guessed} rea hind oli loetamatu ja tuletati (sama toode / kogusumma järgi) – oranžid, kontrolli.` : '',
+         missing ? `${missing} rea hinda ei õnnestunud kindlalt lugeda – lisa see käsitsi või jäta tühjaks.` : ''].filter(Boolean).join(' ');
   } catch (e) {
     console.error(e);
     draft.note = 'Teksti lugemine ebaõnnestus (esimesel korral on vaja internetti). Sisesta andmed käsitsi.';
@@ -401,9 +404,13 @@ function renderReview() {
 }
 function drawItems() {
   const tb = $('#items'), d = draft;
-  tb.innerHTML = d.items.length ? d.items.map((it, i) => `<tr><td><input data-k="name" data-i="${i}" value="${esc(it.name)}" placeholder="Toode"></td><td class="p"><input data-k="price" data-i="${i}" inputmode="decimal" value="${esc(it.price)}" placeholder="0,00"></td><td class="x"><button data-del="${i}" aria-label="Eemalda">×</button></td></tr>`).join('')
+  tb.innerHTML = d.items.length ? d.items.map((it, i) => `<tr><td><input data-k="name" data-i="${i}" value="${esc(it.name)}" placeholder="Toode"></td><td class="p"><input data-k="price" data-i="${i}" inputmode="decimal" value="${esc(it.price)}" placeholder="?" class="${it.guess ? 'guess' : ''}"></td><td class="x"><button data-del="${i}" aria-label="Eemalda">×</button></td></tr>`).join('')
     : '<tr><td style="color:var(--mute)">Ridu pole. Piisab ka ainult kogusummast.</td></tr>';
-  tb.querySelectorAll('input').forEach(inp => inp.oninput = () => { d.items[+inp.dataset.i][inp.dataset.k] = inp.value; checkSum(); });
+  tb.querySelectorAll('input').forEach(inp => inp.oninput = () => {
+    const it = d.items[+inp.dataset.i]; it[inp.dataset.k] = inp.value;
+    if (inp.dataset.k === 'price' && it.guess) { it.guess = false; inp.classList.remove('guess'); }
+    checkSum();
+  });
   tb.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { d.items.splice(+b.dataset.del, 1); drawItems(); });
   checkSum();
 }
@@ -411,11 +418,13 @@ function checkSum() {
   const el = $('#mis'); if (!el) return;
   const s = draft.items.reduce((a, it) => a + num(it.price), 0), diff = Math.abs(s - num(draft.total));
   el.hidden = !(draft.items.length && diff > 0.009);
-  el.textContent = `Read kokku ${money(s)} €, kogusummast erinevus ${money(diff)} €. Võrdle pildiga.`;
+  const empty = draft.items.filter(it => String(it.price).trim() === '').length;
+  el.textContent = `Read kokku ${money(s)} €, kogusummast erinevus ${money(diff)} €.` + (empty ? ` ${empty} rida on ilma hinnata.` : ' Võrdle pildiga.');
 }
 function saveReceipt() {
   const d = draft, total = Math.round(num(d.total) * 100) / 100;
-  const items = d.items.filter(it => String(it.name).trim() || num(it.price)).map(it => ({ name: String(it.name).trim(), price: Math.round(num(it.price) * 100) / 100 }));
+  const items = d.items.filter(it => String(it.name).trim() || num(it.price))
+    .map(it => ({ name: String(it.name).trim(), price: String(it.price).trim() === '' ? null : Math.round(num(it.price) * 100) / 100 }));
   if (!total && !items.length) { toast('Sisesta vähemalt kogusumma'); return; }
   const ref = d.editId ? doc(db, 'households', hid, 'receipts', d.editId) : doc(collection(db, 'households', hid, 'receipts'));
   const b = writeBatch(db);
@@ -447,7 +456,7 @@ function renderDetail(r) {
   slip(`<div class="top"><span><i class="chip" style="background:${colorOf(r.pid)}"></i><b>${esc(nameOfPid(r.pid))}</b> maksis</span><button class="ghost small" id="back">Tagasi</button></div>
     <h1>${esc(r.store || 'Tšekk')}</h1><p class="sub mono">${esc(showDate(r.date))}</p>
     ${r.hasPhoto ? '<img class="thumb" id="ph" alt="Tšeki pilt" hidden>' : ''}
-    <table><tbody>${(r.items || []).map(it => `<tr><td>${esc(it.name)}</td><td class="amt">${money(num(it.price))}</td></tr>`).join('')}</tbody></table>
+    <table><tbody>${(r.items || []).map(it => `<tr><td>${esc(it.name)}</td><td class="amt">${it.price == null ? '–' : money(num(it.price))}</td></tr>`).join('')}</tbody></table>
     <div class="tot"><span>KOKKU</span><span class="amt">${money(num(r.total))} €</span></div>
     <div class="row"><button id="edit">Muuda</button><button class="danger" id="del">Kustuta</button></div>`);
   $('#back').onclick = back;
@@ -456,7 +465,7 @@ function renderDetail(r) {
     if (r.hasPhoto) { try { const s = await getDoc(doc(db, 'households', hid, 'photos', r.id)); photo = s.exists() ? String(s.data().data || '') : null; } catch {} }
     draft = {
       editId: r.id, pid: r.pid, by: r.by, createdAt: r.createdAt, store: r.store || '', date: r.date || today(),
-      total: money(num(r.total)), items: (r.items || []).map(it => ({ name: it.name, price: money(num(it.price)) })),
+      total: money(num(r.total)), items: (r.items || []).map(it => ({ name: it.name, price: it.price == null ? '' : money(num(it.price)) })),
       photo: photo && photo.startsWith('data:image/') ? photo : null, photoChanged: false, note: '',
     };
     go('review');
