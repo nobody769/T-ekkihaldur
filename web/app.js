@@ -138,7 +138,7 @@ function listen() {
 
 /* ---------- first time ---------- */
 function renderWelcome() {
-  slip(`<h1>Tšekkihaldur</h1><p class="sub">Ühised ostud kahe telefoni vahel. Ei mingit e-posti ega kontot.</p>
+  slip(`<h1>Tšekkihaldur</h1><div style="height:14px"></div>
     <button id="new">Alusta uut</button>
     <div class="row"><button class="ghost" id="join">Mul on kutse – skanni QR</button></div>
     ${isIOS && !standalone() ? '<p class="note">iPhone\'is: lisa enne rakendus avakuvale (Jaga → Lisa avakuvale) ja ava see sealt, alles siis alusta või liitu.</p>' : ''}`);
