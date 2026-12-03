@@ -281,15 +281,18 @@ function jpegDataUrl(c) {
 }
 
 async function readReceipt(file) {
-  let bmp;
-  try { bmp = await loadBitmap(file); } catch { toast('Pilti ei saanud avada'); return; }
-  const photo = jpegDataUrl(canvasOf(bmp, 1100));
-  draft = { store: '', date: today(), total: '', items: [], photo, note: '' };
+  // Show the photo the moment it's taken, then do the heavy work.
+  draft = { store: '', date: today(), total: '', items: [], photo: null, preview: URL.createObjectURL(file), note: '', pid: myPid() };
   go('reading');
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 50)));
+  let bmp;
+  try { bmp = await loadBitmap(file); } catch { toast('Pilti ei saanud avada'); draft = null; back(); return; }
+  if (!draft) return;
+  draft.photo = jpegDataUrl(canvasOf(bmp, 1100));
   const onProgress = p => {
     const st = $('#st'), bar = $('#bar');
     if (view !== 'reading' || !st) return;
-    if (p < 1) { st.textContent = `Laen lugemismootorit… ${Math.round(p * 100)}% (ainult esimesel korral)`; bar.style.width = Math.round(p * 100) + '%'; }
+    if (p < 1 && p > 0) { st.textContent = `Laen lugemismootorit… ${Math.round(p * 100)}% (ainult esimesel korral)`; bar.style.width = Math.round(p * 100) + '%'; }
     else { st.textContent = 'Loen tšekki…'; bar.style.width = '100%'; }
   };
   try {
@@ -312,7 +315,7 @@ async function readReceipt(file) {
 
 function renderReading() {
   slip(`<div class="top"><span><i class="chip" style="background:${colorOf(myPid())}"></i><b>${esc(nameOfPid(myPid()))}</b></span></div>
-    <img class="thumb" alt="Tšeki pilt" src="${esc(draft.photo)}">
+    <div class="scanbox"><img alt="Tšeki pilt" src="${esc(draft.preview || draft.photo || '')}"></div>
     <div class="status"><span class="spin"></span><span id="st">Loen tšekki…</span></div><div class="bar"><i id="bar"></i></div>
     <div class="row"><button class="ghost" id="stop">Katkesta</button></div>`);
   $('#stop').onclick = () => { draft = null; back(); };
@@ -321,8 +324,11 @@ function renderReading() {
 /* ---------- review ---------- */
 function renderReview() {
   const d = draft;
-  slip(`<div class="top"><span><i class="chip" style="background:${colorOf(myPid())}"></i><b>${esc(nameOfPid(myPid()))}</b> maksis</span><button class="ghost small" id="cancel">Loobu</button></div>
-    ${d.photo ? `<img class="thumb" alt="Tšeki pilt" src="${esc(d.photo)}">` : ''}
+  d.pid = d.pid || myPid();
+  const img = d.photo || d.preview;
+  slip(`<div class="top"><h2 style="margin:0">${d.editId ? 'Muuda tšekki' : 'Kontrolli'}</h2><button class="ghost small" id="cancel">Loobu</button></div>
+    ${img ? `<img class="thumb" alt="Tšeki pilt" src="${esc(img)}">` : ''}
+    <label class="f">Maksis</label><div class="payer">${people().map(([pid, p]) => `<button data-payer="${esc(pid)}" class="${pid === d.pid ? 'on' : 'ghost'}" style="${pid === d.pid ? `background:${colorOf(pid)}` : ''}">${esc(p.name)}</button>`).join('')}</div>
     ${d.note ? `<p class="warn">${esc(d.note)}</p>` : ''}
     <label class="f">Pood<input id="store" value="${esc(d.store)}" maxlength="60" placeholder="nt Rimi"></label>
     <label class="f">Kuupäev</label><div class="datebox"><span id="dshow">${esc(showDate(d.date))}</span><input id="date" type="date" value="${esc(d.date)}" aria-label="Kuupäev"></div>
@@ -333,6 +339,10 @@ function renderReview() {
     <p class="warn" id="mis" hidden></p>
     <div class="row"><button id="save">Salvesta</button></div>`);
   drawItems();
+  app.querySelectorAll('[data-payer]').forEach(b => b.onclick = () => {
+    d.pid = b.dataset.payer;
+    app.querySelectorAll('[data-payer]').forEach(x => { const on = x.dataset.payer === d.pid; x.className = on ? 'on' : 'ghost'; x.style.background = on ? colorOf(x.dataset.payer) : ''; });
+  });
   $('#store').oninput = e => d.store = e.target.value;
   $('#date').onchange = e => { if (e.target.value) { d.date = e.target.value; $('#dshow').textContent = showDate(d.date); } };
   $('#total').oninput = e => { d.total = e.target.value; checkSum(); };
@@ -358,14 +368,16 @@ function saveReceipt() {
   const d = draft, total = Math.round(num(d.total) * 100) / 100;
   const items = d.items.filter(it => String(it.name).trim() || num(it.price)).map(it => ({ name: String(it.name).trim(), price: Math.round(num(it.price) * 100) / 100 }));
   if (!total && !items.length) { toast('Sisesta vähemalt kogusumma'); return; }
-  const ref = doc(collection(db, 'households', hid, 'receipts'));
+  const ref = d.editId ? doc(db, 'households', hid, 'receipts', d.editId) : doc(collection(db, 'households', hid, 'receipts'));
   const b = writeBatch(db);
-  b.set(ref, { pid: myPid(), by: user.uid, store: d.store.trim(), date: d.date || today(), total, items, hasPhoto: !!d.photo, createdAt: Date.now() });
-  if (d.photo) b.set(doc(db, 'households', hid, 'photos', ref.id), { data: d.photo });
+  const rec = { pid: d.pid || myPid(), by: d.by || user.uid, store: d.store.trim(), date: d.date || today(), total, items, hasPhoto: !!d.photo, createdAt: d.createdAt || Date.now() };
+  if (d.editId) { rec.editedAt = Date.now(); rec.editedBy = user.uid; }
+  b.set(ref, rec);
+  if (d.photo && d.photoChanged !== false) b.set(doc(db, 'households', hid, 'photos', ref.id), { data: d.photo });
   // Saved on the phone right away; reaches the other phone as soon as there is internet.
   b.commit().catch(e => toast('Salvestamine ebaõnnestus: ' + (e.code || 'viga')));
   draft = null;
-  toast(`Salvestatud ✓ ${money(total)} €`);
+  toast(`${d.editId ? 'Muudetud' : 'Salvestatud'} ✓ ${money(total)} €`);
   month = (d.date || today()).slice(0, 7);
   back();
 }
@@ -388,8 +400,18 @@ function renderDetail(r) {
     ${r.hasPhoto ? '<img class="thumb" id="ph" alt="Tšeki pilt" hidden>' : ''}
     <table><tbody>${(r.items || []).map(it => `<tr><td>${esc(it.name)}</td><td class="amt">${money(num(it.price))}</td></tr>`).join('')}</tbody></table>
     <div class="tot"><span>KOKKU</span><span class="amt">${money(num(r.total))} €</span></div>
-    <div class="row"><button class="danger" id="del">Kustuta tšekk</button></div>`);
+    <div class="row"><button id="edit">Muuda</button><button class="danger" id="del">Kustuta</button></div>`);
   $('#back').onclick = back;
+  $('#edit').onclick = async () => {
+    let photo = null;
+    if (r.hasPhoto) { try { const s = await getDoc(doc(db, 'households', hid, 'photos', r.id)); photo = s.exists() ? String(s.data().data || '') : null; } catch {} }
+    draft = {
+      editId: r.id, pid: r.pid, by: r.by, createdAt: r.createdAt, store: r.store || '', date: r.date || today(),
+      total: money(num(r.total)), items: (r.items || []).map(it => ({ name: it.name, price: money(num(it.price)) })),
+      photo: photo && photo.startsWith('data:image/') ? photo : null, photoChanged: false, note: '',
+    };
+    go('review');
+  };
   if (r.hasPhoto) getDoc(doc(db, 'households', hid, 'photos', r.id)).then(s => {
     const src = s.exists() ? String(s.data().data || '') : '';
     const img = $('#ph');

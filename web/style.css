@@ -60,3 +60,12 @@ td.x button{min-height:40px;width:40px;padding:0;background:transparent;color:va
 .mnav{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:19px}
 .mnav b{text-transform:capitalize;text-align:center;flex:1}
 .mnav button{width:48px;font-size:24px;padding:0}
+.scanbox{position:relative;border-radius:10px;overflow:hidden;background:var(--bg)}
+.scanbox img{display:block;width:100%;max-height:55vh;object-fit:contain}
+.scanbox::before{content:"";position:absolute;inset:0;background:linear-gradient(transparent 60%,#d7261e22)}
+.scanbox::after{content:"";position:absolute;left:0;right:0;top:0;height:4px;background:var(--red);box-shadow:0 0 16px 4px #d7261e88;animation:scan 1.8s ease-in-out infinite alternate}
+@keyframes scan{to{top:calc(100% - 4px)}}
+@media(prefers-reduced-motion:reduce){.scanbox::after{animation:none;top:50%}}
+.payer{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.payer button{width:auto;min-height:44px;padding:8px 16px}
+.payer button.on{color:#fff}
