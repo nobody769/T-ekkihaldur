@@ -67,6 +67,12 @@ function back() { if (history.state && !ROOT.has(history.state.v)) history.back(
 addEventListener('popstate', e => {
   if (stopScan) { stopScan(); stopScan = null; }
   let v = e.state?.v || (hid ? 'home' : 'welcome');
+  if (hid && myPid() && ['welcome', 'create', 'scan', 'pick', 'lost'].includes(v)) {
+    // a setup screen from before connecting: skip it (leaving the app if it was the first screen)
+    if (view !== 'home') { view = 'home'; openId = null; try { history.replaceState({ v: 'home' }, ''); } catch {} render(); window.scrollTo(0, 0); }
+    else history.back();
+    return;
+  }
   if (v === 'reading' || (v === 'review' && !draft)) v = 'home';
   if (v === 'pick' && !house) v = hid ? 'home' : 'welcome';
   if (['home', 'list', 'invite', 'stats', 'settings'].includes(v) && !myPid()) v = hid ? 'loading' : 'welcome';
@@ -158,7 +164,7 @@ function renderCreate() {
     const newHid = randomId(24), pid = randomId(10);
     try {
       await setDoc(doc(db, 'households', newHid), { people: { [pid]: { name, added: Date.now() } }, members: { [user.uid]: pid }, created: Date.now() });
-      hid = newHid; store.set(hid); listen(); go('invite', 'replace');
+      hid = newHid; store.set(hid); listen(); go('home', 'replace'); go('invite', 'push');
     } catch (e) { toast('Ei õnnestunud: ' + (e.code || 'viga')); }
     busy = false;
   };
