@@ -5,10 +5,10 @@
 // first glued back into rows. Then each row is read: "name ... 1,99 A" is an item, the KOKKU/SUMMA
 // row is the total, and VAT, payment and loyalty rows are skipped.
 
-const priceRe = /(?<![\d.,])(-?\s?\d{1,5}[.,]\s?\d{2})(-?)(?:\s*(?:€|EUR|eur))?(?:\s+[A-Za-z]{1,2})?\s*$/;
+const priceRe = /(?<![\d.,])(-?\s?\d{1,5}[.,]\s?\d{2})(-?)(?:\s*(?:€|EUR|eur))?(?:\s+[A-Za-z]{1,2}){0,2}\s*$/;
 const totalRe = /\b(KOKKU|SUMMA|TASUDA|TASUMISELE|MAKSTA|MAKSMISELE|TOTAL)\b/;
 const vatRe = /\bKM\b|\bKM-?TA\b|\bKMKR\b/;
-const qtyRe = /^\d+([.,]\d+)?\s*(TK|KG|G|L|X|\*)(\b|\s|$)/i;
+const qtyRe = /^\d+([.,]\d+)?\s*(TK|KG|G|L|X|×|\*)(\b|\s|$)/i;
 const codeRe = /^\d{4,}\s+/;
 const dateRe = /(?<!\d)(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)/g;
 const isoRe = /(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)/g;

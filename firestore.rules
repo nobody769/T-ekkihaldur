@@ -1,21 +1,52 @@
 rules_version = '2';
 
-// Only these two accounts can read or write anything, and only after verifying their email.
-// Everyone else (including someone who finds the website) gets nothing.
-// Put your and your friend's email here (lowercase), then paste this whole file into
-// Firebase console → Firestore Database → Rules → Publish.
+// No emails, no passwords. Each phone gets an invisible anonymous Firebase account.
+// A "household" is a shared space whose ID is a 24-character random code (≈ 140 bits) shown as the QR.
+//  - Only phones that are members of a household can read or write its receipts and photos.
+//  - Becoming a member requires knowing the code (scanning the QR). Nobody can list households,
+//    so the code can't be found any other way.
+//  - A joining phone can only add itself; it can't remove or change anyone else.
+// Paste this whole file into Firebase console → Firestore Database → Rules → Publish.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function allowed() {
-      return request.auth != null
-        && request.auth.token.email_verified == true
-        && request.auth.token.email.lower() in [
-          'SINU_EMAIL@gmail.com',
-          'SÕBRA_EMAIL@icloud.com'
-        ];
-    }
-    match /{document=**} {
-      allow read, write: if allowed();
+    match /households/{hid} {
+      function signedIn() { return request.auth != null; }
+      function isMember() {
+        return signedIn() && request.auth.uid in get(/databases/$(database)/documents/households/$(hid)).data.members;
+      }
+
+      // Reading the household itself (names) needs the code. Listing all households is never allowed.
+      allow get: if signedIn();
+      allow list: if false;
+
+      allow create: if signedIn()
+        && hid.size() >= 20
+        && request.resource.data.members.keys().hasOnly([request.auth.uid])
+        && request.resource.data.people.size() == 1;
+
+      allow update: if signedIn() && (
+        // members may change anything (e.g. names)
+        request.auth.uid in resource.data.members
+        // a phone with the code may only add ITSELF (and at most one new name)
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'people'])
+          && request.resource.data.members.diff(resource.data.members).addedKeys().hasOnly([request.auth.uid])
+          && request.resource.data.members.diff(resource.data.members).changedKeys().size() == 0
+          && request.resource.data.members.diff(resource.data.members).removedKeys().size() == 0
+          && request.resource.data.people.diff(resource.data.people).changedKeys().size() == 0
+          && request.resource.data.people.diff(resource.data.people).removedKeys().size() == 0
+          && request.resource.data.people.diff(resource.data.people).addedKeys().size() <= 1
+          && request.resource.data.people.size() <= 6
+          && request.resource.data.members.size() <= 30
+        )
+      );
+
+      allow delete: if false;
+
+      // receipts, photos
+      match /{sub=**} {
+        allow read, write: if isMember();
+      }
     }
   }
 }

@@ -1,39 +1,36 @@
-// Builds the website into _site/: bundles the app with Firebase, and copies the
-// text-reading engine (Tesseract) and Estonian + English language data next to it,
-// so nothing is loaded from other websites.
+// Builds the website into _site/: bundles the app (Firebase, PaddleOCR, QR) and puts the
+// text-reading engine (ONNX Runtime) and the PP-OCRv6 small model next to it, so the app
+// never loads code or models from other websites.
 import { build } from 'esbuild';
 import fs from 'node:fs';
-import path from 'node:path';
 
 const out = '_site';
 fs.rmSync(out, { recursive: true, force: true });
-fs.mkdirSync(`${out}/tess/core`, { recursive: true });
-fs.mkdirSync(`${out}/tess/lang`, { recursive: true });
+fs.mkdirSync(`${out}/ort`, { recursive: true });
+fs.mkdirSync(`${out}/models`, { recursive: true });
 
-for (const f of fs.readdirSync('web')) {
-  if (['app.js', 'parser.js', 'firebase-config.js'].includes(f)) continue;
-  fs.copyFileSync(`web/${f}`, `${out}/${f}`);
-}
+const sources = ['app.js', 'parser.js', 'firebase-config.js', 'ocr.js', 'qr.js', 'ocr-test.js'];
+for (const f of fs.readdirSync('web')) if (!sources.includes(f)) fs.copyFileSync(`web/${f}`, `${out}/${f}`);
 const stamp = new Date().toISOString();
 fs.writeFileSync(`${out}/sw.js`, fs.readFileSync('web/sw.js', 'utf8').replace('__BUILD__', stamp));
 
-await build({ entryPoints: ['web/app.js'], bundle: true, format: 'esm', minify: true, target: 'es2020', outfile: `${out}/app.js` });
+await build({
+  entryPoints: { app: 'web/app.js', 'ocr-test': 'web/ocr-test.js' },
+  bundle: true, format: 'esm', minify: true, target: 'es2020', outdir: out,
+  platform: 'browser', logLevel: 'warning',
+});
 
-const nm = 'node_modules';
-fs.copyFileSync(`${nm}/tesseract.js/dist/tesseract.min.js`, `${out}/tess/tesseract.min.js`);
-fs.copyFileSync(`${nm}/tesseract.js/dist/worker.min.js`, `${out}/tess/worker.min.js`);
-for (const f of fs.readdirSync(`${nm}/tesseract.js-core`)) {
-  if (f.endsWith('.wasm.js') || f.endsWith('.wasm')) fs.copyFileSync(`${nm}/tesseract.js-core/${f}`, `${out}/tess/core/${f}`);
-}
+const dist = 'node_modules/onnxruntime-web/dist';
+for (const f of fs.readdirSync(dist)) if (/^ort-wasm.*\.(wasm|mjs)$/.test(f)) fs.copyFileSync(`${dist}/${f}`, `${out}/ort/${f}`);
 
-const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
-for (const lang of ['est', 'eng']) {
-  const files = walk(`${nm}/@tesseract.js-data/${lang}`).filter(f => f.endsWith(`${lang}.traineddata.gz`));
-  // The LSTM ("best_int") model is the one Tesseract.js uses with OEM 1.
-  const pick = files.find(f => f.includes('best_int')) || files.find(f => f.includes('4.0.0')) || files[0];
-  if (!pick) throw new Error(`No language data for ${lang}`);
-  fs.copyFileSync(pick, `${out}/tess/lang/${lang}.traineddata.gz`);
-  console.log(`${lang}: ${pick} (${(fs.statSync(pick).size / 1e6).toFixed(1)} MB)`);
+const BASE = 'https://huggingface.co/snowfluke/ppu-paddle-ocr-models/resolve/main';
+const models = { 'det.ort': 'detection/ort/PP-OCRv6_small_det.ort', 'rec.ort': 'recognition/ort/PP-OCRv6_small_rec.ort', 'dict.txt': 'recognition/ppocrv6_dict.txt' };
+for (const [name, path] of Object.entries(models)) {
+  const r = await fetch(`${BASE}/${path}`);
+  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  const b = Buffer.from(await r.arrayBuffer());
+  fs.writeFileSync(`${out}/models/${name}`, b);
+  console.log(name, (b.length / 1e6).toFixed(1), 'MB');
 }
 fs.writeFileSync(`${out}/.nojekyll`, '');
 console.log('Built', stamp);

@@ -1,14 +1,13 @@
 import { initializeApp } from 'firebase/app';
-import {
-  getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
-  sendEmailVerification, sendPasswordResetEmail, signOut,
-} from 'firebase/auth';
+import { getAuth, onAuthStateChanged, signInAnonymously } from 'firebase/auth';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, getDoc, setDoc, onSnapshot, query, orderBy, limit, writeBatch,
+  collection, doc, getDoc, getDocFromServer, setDoc, updateDoc, onSnapshot, query, orderBy, limit, writeBatch,
 } from 'firebase/firestore';
 import { firebaseConfig } from './firebase-config.js';
 import { parse, isoOf } from './parser.js';
+import { readLines, initOcr } from './ocr.js';
+import { qrSvg, codeFrom, scanFile, scanLive } from './qr.js';
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -21,152 +20,214 @@ const money = n => (Math.round(n * 100) / 100).toFixed(2).replace('.', ',');
 const today = () => isoOf(new Date());
 const showDate = iso => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || ''); return m ? `${m[3]}.${m[2]}.${m[1]}` : (iso || ''); };
 const $ = s => app.querySelector(s);
+const randomId = n => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', b = crypto.getRandomValues(new Uint8Array(n)); return [...b].map(x => a[x % a.length]).join(''); };
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function toast(msg, ms = 2600) { toastEl.textContent = msg; toastEl.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => toastEl.hidden = true, ms); }
 
-let auth, db, user = null;
-let members = {}, receipts = [], loaded = false, unsubs = [];
-let view = 'loading', draft = null, openId = null, busy = false;
+// The household code is the key to the shared data. It is kept in two places on the phone.
+const store = {
+  get() { try { return localStorage.getItem('hid'); } catch { return null; } },
+  set(v) { try { localStorage.setItem('hid', v); } catch {} try { document.cookie = `hid=${v};max-age=315360000;path=/;SameSite=Strict;Secure`; } catch {} },
+  fromCookie() { const m = /(?:^|;\s*)hid=([A-Za-z0-9]+)/.exec(document.cookie); return m ? m[1] : null; },
+};
 
-const myName = () => members[user?.uid] || '';
-const memberList = () => Object.entries(members).sort((a, b) => a[1].localeCompare(b[1]));
-const colorOf = uid => COLORS[Math.max(0, memberList().findIndex(([id]) => id === uid)) % COLORS.length];
-const nameOf = r => members[r.buyerUid] || r.buyer || '?';
+let auth, db, user = null, hid = null, house = null;
+let receipts = [], loaded = false, unsubs = [];
+let view = 'loading', draft = null, openId = null, busy = false, stopScan = null, pendingCode = null;
 
-function go(v) { view = v; render(); window.scrollTo(0, 0); }
+const people = () => Object.entries(house?.people || {}).sort((a, b) => (a[1].added || 0) - (b[1].added || 0));
+const myPid = () => house?.members?.[user?.uid];
+const nameOfPid = pid => house?.people?.[pid]?.name || '?';
+const colorOf = pid => COLORS[Math.max(0, people().findIndex(([id]) => id === pid)) % COLORS.length];
+const inviteLink = () => new URL(`./#liitu=${hid}`, location.href).href;
+
+function go(v) { if (stopScan && v !== 'scan') { stopScan(); stopScan = null; } view = v; render(); window.scrollTo(0, 0); }
+const slip = html => { app.innerHTML = `<div class="slip">${html}</div>`; };
 
 function render() {
   const f = {
     loading: () => slip(`<h1>Tšekkihaldur</h1><p class="sub">Laadin…</p>`),
+    offline: () => slip(`<h1>Tšekkihaldur</h1><p class="sub">Ei saa ühendust. Kontrolli internetti, rakendus proovib ise uuesti.</p>`),
     noconfig: () => slip(`<h1>Seadistamata</h1><p class="sub">Firebase'i andmed puuduvad failis <span class="mono">web/firebase-config.js</span>. Vaata README juhiseid.</p>`),
-    login: renderLogin, verify: renderVerify, denied: renderDenied, name: renderName,
+    welcome: renderWelcome, create: renderCreate, scan: renderScan, pick: renderPick, invite: renderInvite, lost: renderLost,
     home: renderHome, reading: renderReading, review: renderReview, list: renderList,
   }[view];
   if (f) f();
 }
-const slip = html => { app.innerHTML = `<div class="slip">${html}</div>`; };
 
-/* ---------- start ---------- */
+/* ---------- start: anonymous account, no email, never signs out ---------- */
 function start() {
   if (!firebaseConfig.apiKey || firebaseConfig.apiKey.startsWith('PASTE')) { go('noconfig'); return; }
+  const m = /liitu=([A-Za-z0-9]{20,40})/.exec(location.hash);
+  if (m) { pendingCode = m[1]; history.replaceState(null, '', location.pathname + location.search); }
+  navigator.storage?.persist?.().catch(() => {});   // ask the browser never to clear this app's data
+
   const fb = initializeApp(firebaseConfig);
   auth = getAuth(fb);
   try { db = initializeFirestore(fb, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }
   catch { db = initializeFirestore(fb, {}); }
+
   onAuthStateChanged(auth, async u => {
-    stopListening();
+    if (!u) {
+      try { await signInAnonymously(auth); } catch { go('offline'); setTimeout(() => location.reload(), 15000); }
+      return;
+    }
     user = u;
-    if (!u) return go('login');
-    if (!u.emailVerified) return go('verify');
-    await u.getIdToken(true).catch(() => {});
+    hid = store.get() || store.fromCookie();
+    if (hid) store.set(hid);
+    if (pendingCode && pendingCode !== hid) return openInvite(pendingCode);
+    if (!hid) return go('welcome');
     listen();
   });
 }
 
-function stopListening() { unsubs.forEach(f => f()); unsubs = []; members = {}; receipts = []; loaded = false; }
-
-function denied(e) { if (e && e.code === 'permission-denied') { stopListening(); go('denied'); } }
+function stopListening() { unsubs.forEach(f => f()); unsubs = []; }
 
 function listen() {
+  stopListening();
   go('loading');
-  let gotMembers = false;
-  unsubs.push(onSnapshot(collection(db, 'members'), s => {
-    members = {};
-    s.forEach(d => { const n = d.data().name; if (n) members[d.id] = String(n); });
-    gotMembers = true;
-    if (!members[user.uid]) { if (!s.metadata.fromCache) go('name'); return; }
-    if (view === 'loading' || view === 'name') go('home'); else if (view === 'home' || view === 'list') render();
-  }, denied));
-  unsubs.push(onSnapshot(query(collection(db, 'receipts'), orderBy('createdAt', 'desc'), limit(1000)), s => {
+  unsubs.push(onSnapshot(doc(db, 'households', hid), s => {
+    if (!s.exists()) { if (!s.metadata.fromCache) go('lost'); return; }
+    house = s.data();
+    if (!myPid()) { if (!s.metadata.fromCache) go('lost'); return; }
+    if (['loading', 'lost', 'pick', 'create', 'welcome'].includes(view)) go('home');
+    else if (view === 'home' || view === 'list') render();
+  }, e => { if (e.code === 'permission-denied') go('lost'); }));
+  unsubs.push(onSnapshot(query(collection(db, 'households', hid, 'receipts'), orderBy('createdAt', 'desc'), limit(1000)), s => {
     receipts = s.docs.map(d => ({ id: d.id, ...d.data() }));
-    loaded = true;
+    loaded = !s.metadata.fromCache || loaded;
     if (view === 'home' || view === 'list') render();
-  }, denied));
-  setTimeout(() => { if (!gotMembers && view === 'loading') slip(`<h1>Tšekkihaldur</h1><p class="sub">Ühendan… Kontrolli internetiühendust.</p>`); }, 10000);
+  }, () => {}));
 }
 
-/* ---------- account screens ---------- */
-function renderLogin() {
-  slip(`<h1>Tšekkihaldur</h1><p class="sub">Logi sisse. Ligi pääsevad ainult lubatud kontod.</p>
-    <form id="f"><label class="f">E-post<input id="em" type="email" autocomplete="username" required></label>
-    <label class="f">Parool<input id="pw" type="password" autocomplete="current-password" minlength="6" required></label>
-    <div class="row"><button type="submit" id="in">Logi sisse</button></div>
-    <div class="row"><button type="button" class="ghost" id="new">Loo konto</button></div></form>
-    <div class="row"><button class="link" id="forgot">Unustasin parooli</button></div>`);
-  const em = $('#em'), pw = $('#pw');
-  const run = async fn => {
-    if (busy) return;
-    if (!em.value || pw.value.length < 6) { toast('Sisesta e-post ja vähemalt 6-märgiline parool'); return; }
-    busy = true;
-    try { await fn(); } catch (e) { toast(authMsg(e)); } finally { busy = false; }
-  };
-  $('#f').onsubmit = e => { e.preventDefault(); run(() => signInWithEmailAndPassword(auth, em.value.trim(), pw.value)); };
-  $('#new').onclick = () => run(async () => { const c = await createUserWithEmailAndPassword(auth, em.value.trim(), pw.value); await sendEmailVerification(c.user); });
-  $('#forgot').onclick = async () => {
-    if (!em.value) { toast('Kirjuta enne e-post'); return; }
-    try { await sendPasswordResetEmail(auth, em.value.trim()); toast('Parooli taastamise link saadetud'); } catch (e) { toast(authMsg(e)); }
-  };
-}
-const authMsg = e => ({
-  'auth/invalid-credential': 'Vale e-post või parool', 'auth/wrong-password': 'Vale parool', 'auth/user-not-found': 'Sellist kontot pole',
-  'auth/email-already-in-use': 'See e-post on juba kasutusel, logi sisse', 'auth/invalid-email': 'Vigane e-post',
-  'auth/weak-password': 'Parool on liiga nõrk', 'auth/too-many-requests': 'Liiga palju katseid, oota natuke',
-  'auth/network-request-failed': 'Internet puudub',
-}[e?.code] || 'Viga: ' + (e?.code || 'tundmatu'));
-
-function renderVerify() {
-  slip(`<h1>Kinnita e-post</h1><p class="sub">Saatsime kinnituslingi aadressile <b>${esc(user.email)}</b>. Ava link (vaata ka rämpsposti), siis vajuta Jätka.</p>
-    <button id="cont">Jätka</button><div class="row"><button class="ghost" id="again">Saada uuesti</button><button class="ghost" id="out">Logi välja</button></div>`);
-  $('#cont').onclick = async () => {
-    await user.reload().catch(() => {});
-    if (auth.currentUser.emailVerified) { await auth.currentUser.getIdToken(true); user = auth.currentUser; listen(); }
-    else toast('Pole veel kinnitatud');
-  };
-  $('#again').onclick = () => sendEmailVerification(user).then(() => toast('Saadetud')).catch(e => toast(authMsg(e)));
-  $('#out').onclick = () => signOut(auth);
+/* ---------- first time ---------- */
+function renderWelcome() {
+  slip(`<h1>Tšekkihaldur</h1><p class="sub">Ühised ostud kahe telefoni vahel. Ei mingit e-posti ega kontot.</p>
+    <button id="new">Alusta uut</button>
+    <div class="row"><button class="ghost" id="join">Mul on kutse – skanni QR</button></div>
+    ${isIOS && !standalone() ? '<p class="note">iPhone\'is: lisa enne rakendus avakuvale (Jaga → Lisa avakuvale) ja ava see sealt, alles siis alusta või liitu.</p>' : ''}`);
+  $('#new').onclick = () => go('create');
+  $('#join').onclick = () => go('scan');
 }
 
-function renderDenied() {
-  slip(`<h1>Ligipääs puudub</h1><p class="sub">Konto <b>${esc(user?.email)}</b> ei ole lubatud kontode nimekirjas.</p><button class="ghost" id="out">Logi välja</button>`);
-  $('#out').onclick = () => signOut(auth);
-}
-
-function renderName() {
-  slip(`<h1>Mis su nimi on?</h1><p class="sub">See nimi näitab, kes ostu tegi.</p>
-    <label class="f">Nimi<input id="nm" maxlength="24" autocomplete="given-name"></label><div class="row"><button id="ok">Salvesta</button></div>`);
+function renderCreate() {
+  slip(`<h1>Mis su eesnimi on?</h1><p class="sub">Pärast saad teisele telefonile QR-koodi näidata.</p>
+    <label class="f">Eesnimi<input id="nm" maxlength="24" autocomplete="given-name"></label>
+    <div class="row"><button class="ghost" id="back">Tagasi</button><button id="ok">Edasi</button></div>`);
+  $('#back').onclick = () => go('welcome');
   $('#ok').onclick = async () => {
-    const n = $('#nm').value.trim();
-    if (!n) { toast('Kirjuta nimi'); return; }
-    try { await setDoc(doc(db, 'members', user.uid), { name: n, email: user.email }); } catch (e) { denied(e); toast('Ei saanud salvestada'); }
+    const name = $('#nm').value.trim();
+    if (!name || busy) { if (!name) toast('Kirjuta eesnimi'); return; }
+    busy = true;
+    const newHid = randomId(24), pid = randomId(10);
+    try {
+      await setDoc(doc(db, 'households', newHid), { people: { [pid]: { name, added: Date.now() } }, members: { [user.uid]: pid }, created: Date.now() });
+      hid = newHid; store.set(hid); listen(); go('invite');
+    } catch (e) { toast('Ei õnnestunud: ' + (e.code || 'viga')); }
+    busy = false;
   };
+}
+
+function renderScan() {
+  slip(`<h1>Skanni QR-kood</h1><p class="sub">Teise inimese telefonis: Tšekkihaldur → „Ühenda telefon”.</p>
+    <video id="vid" style="width:100%;border-radius:12px;background:#000;aspect-ratio:1;object-fit:cover"></video>
+    <p class="warn" id="camerr" hidden></p>
+    <div class="row"><label class="btn ghost" style="position:relative">Pildista kood<input type="file" accept="image/*" capture="environment" id="qrfile" style="position:absolute;inset:0;opacity:0"></label></div>
+    <label class="f">…või kleebi kood / link<input id="code" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <div class="row"><button class="ghost" id="back">Tagasi</button><button id="go">Liitu</button></div>`);
+  const found = text => { const c = codeFrom(text); if (c) openInvite(c); else toast('See pole Tšekkihalduri kood'); };
+  scanLive($('#vid'), found).then(s => { stopScan = s; if (view !== 'scan') s(); })
+    .catch(() => { const e = $('#camerr'); if (e) { e.hidden = false; e.textContent = 'Kaamerat ei saanud avada – vajuta „Pildista kood” või kleebi kood.'; } const v = $('#vid'); if (v) v.hidden = true; });
+  $('#qrfile').onchange = async e => { const f = e.target.files[0]; if (!f) return; const t = await scanFile(f).catch(() => null); t ? found(t) : toast('Koodi ei leitud pildilt'); };
+  $('#go').onclick = () => found($('#code').value);
+  $('#back').onclick = () => go(hid ? 'home' : 'welcome');
+}
+
+async function openInvite(code) {
+  pendingCode = null;
+  go('loading');
+  try {
+    const s = await getDocFromServer(doc(db, 'households', code));
+    if (!s.exists()) { toast('Kutse koodi ei leitud'); return go(hid ? 'home' : 'welcome'); }
+    house = s.data();
+    if (house.members?.[user.uid]) { hid = code; store.set(hid); return listen(); }
+    hid = code;
+    go('pick');
+  } catch (e) {
+    toast(e.code === 'unavailable' ? 'Internet puudub' : 'Ei saanud kutset avada');
+    hid = store.get();
+    go(hid ? 'home' : 'welcome');
+  }
+}
+
+function renderPick() {
+  slip(`<h1>Kes sa oled?</h1><p class="sub">Vali oma nimi, kui oled varem liitunud, või lisa end uuena.</p>
+    <div style="display:grid;gap:10px">${people().map(([pid, p]) => `<button data-pid="${esc(pid)}" style="background:${colorOf(pid)};color:#fff;min-height:64px;font-size:22px">${esc(p.name)}</button>`).join('')}</div>
+    <div class="dash"></div>
+    <label class="f">Olen uus – mu eesnimi<input id="nm" maxlength="24" autocomplete="given-name"></label>
+    <div class="row"><button class="ghost" id="back">Tagasi</button><button id="ok">Liitu</button></div>`);
+  const join = async (pid, name) => {
+    if (busy) return; busy = true;
+    const upd = { [`members.${user.uid}`]: pid };
+    if (name) upd[`people.${pid}`] = { name, added: Date.now() };
+    try { await updateDoc(doc(db, 'households', hid), upd); store.set(hid); listen(); toast('Ühendatud ✓'); }
+    catch (e) { toast('Ei õnnestunud: ' + (e.code || 'viga')); }
+    busy = false;
+  };
+  app.querySelectorAll('[data-pid]').forEach(b => b.onclick = () => join(b.dataset.pid));
+  $('#ok').onclick = () => { const n = $('#nm').value.trim(); if (!n) return toast('Kirjuta eesnimi'); join(randomId(10), n); };
+  $('#back').onclick = () => { hid = store.get(); go(hid ? 'home' : 'welcome'); };
+}
+
+function renderInvite() {
+  const link = inviteLink();
+  slip(`<div class="top"><h1 style="margin:0">Ühenda telefon</h1><button class="ghost small" id="done">Valmis</button></div>
+    <p class="sub">Teine inimene: ava Tšekkihaldur → „Mul on kutse – skanni QR” ja suuna kaamera siia.</p>
+    <div style="background:#fff;padding:10px;border-radius:12px;max-width:320px;margin:0 auto">${qrSvg(link)}</div>
+    <div class="row"><button class="ghost" id="share">Jaga linki</button><button class="ghost" id="copy">Kopeeri</button></div>
+    <p class="note">Sama koodiga saab ka uuesti ühendada, kui telefon vahetub või rakendus kustub. Ära näita koodi võõrastele – see on teie andmete võti.</p>`);
+  $('#done').onclick = () => go('home');
+  $('#share').onclick = () => navigator.share ? navigator.share({ title: 'Tšekkihaldur', text: 'Liitu meie tšekkidega', url: link }).catch(() => {}) : toast('Jagamine pole siin toetatud – kopeeri');
+  $('#copy').onclick = () => navigator.clipboard?.writeText(link).then(() => toast('Kopeeritud')).catch(() => toast(link, 8000));
+}
+
+function renderLost() {
+  slip(`<h1>Ühendus kadus</h1><p class="sub">See telefon pole enam teie ühiste tšekkidega seotud (näiteks kustutati rakenduse andmed). Andmed on alles – lase teisel inimesel näidata QR-koodi ja vali oma nimi.</p>
+    <button id="scan">Skanni QR uuesti</button>`);
+  $('#scan').onclick = () => go('scan');
 }
 
 /* ---------- home ---------- */
 function monthTotals() {
   const m = today().slice(0, 7), t = {};
-  for (const [id] of memberList()) t[id] = 0;
-  for (const r of receipts) if ((r.date || '').slice(0, 7) === m && r.buyerUid in t) t[r.buyerUid] += num(r.total);
+  for (const [pid] of people()) t[pid] = 0;
+  for (const r of receipts) if ((r.date || '').slice(0, 7) === m && r.pid in t) t[r.pid] += num(r.total);
   return t;
 }
 function totalsHtml() {
   const t = monthTotals();
-  return `<div class="sum"><b>Selle kuu ostud</b><span></span>${memberList().map(([id, n]) => `<span><i class="chip" style="background:${colorOf(id)}"></i>${esc(n)}</span><span class="amt">${money(t[id] || 0)} €</span>`).join('')}</div>`;
+  return `<div class="sum"><b>Selle kuu ostud</b><span></span>${people().map(([pid, p]) => `<span><i class="chip" style="background:${colorOf(pid)}"></i>${esc(p.name)}</span><span class="amt">${money(t[pid] || 0)} €</span>`).join('')}</div>`;
 }
 function renderHome() {
-  slip(`<div class="top"><h1 style="margin:0">Tere, ${esc(myName())}</h1></div>
+  slip(`<div class="top"><h1 style="margin:0">Tere, ${esc(nameOfPid(myPid()))}</h1></div>
     <label class="cam">${CAM}<b>Pildista tšekk</b><span style="opacity:.75">Tasaselt, hea valgus, kogu tšekk kaadris</span><input type="file" accept="image/*" capture="environment" id="file"></label>
     <div class="row"><button class="ghost" id="manual">Sisesta käsitsi</button><button class="ghost" id="gallery">Vali galeriist</button></div>
     <input type="file" accept="image/*" id="gfile" hidden>
     <div class="dash"></div>${totalsHtml()}
     <div class="row"><button class="ghost" id="all">Kõik tšekid (${receipts.length})</button></div>
-    ${loaded ? '' : '<p class="note">Sünkroniseerin…</p>'}
-    <div class="row"><button class="link" id="out">Logi välja (${esc(user.email)})</button></div>`);
+    <div class="row"><button class="ghost" id="inv">Ühenda telefon (QR)</button></div>
+    ${people().length < 2 ? '<p class="note">Teine inimene pole veel liitunud – vajuta „Ühenda telefon”.</p>' : ''}
+    ${loaded ? '' : '<p class="note">Sünkroniseerin…</p>'}`);
   const pick = inp => { const f = inp.files && inp.files[0]; inp.value = ''; if (f) readReceipt(f); };
   $('#file').onchange = e => pick(e.target);
   $('#gfile').onchange = e => pick(e.target);
   $('#gallery').onclick = () => $('#gfile').click();
   $('#manual').onclick = () => { draft = { store: '', date: today(), total: '', items: [], photo: null, note: '' }; go('review'); };
   $('#all').onclick = () => { openId = null; go('list'); };
-  $('#out').onclick = () => signOut(auth);
+  $('#inv').onclick = () => go('invite');
+  // Fetch the reading engine in the background so the first photo is quick.
+  if (navigator.connection?.saveData !== true) setTimeout(() => initOcr().catch(() => {}), 1500);
 }
 
 /* ---------- photo → text ---------- */
@@ -180,35 +241,10 @@ function canvasOf(src, maxSide) {
   c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
   return c;
 }
-/** Grey + contrast stretch: thermal receipts are faint grey on grey, the reader wants black on white. */
-function enhance(c) {
-  const ctx = c.getContext('2d'), img = ctx.getImageData(0, 0, c.width, c.height), d = img.data;
-  const hist = new Uint32Array(256), n = d.length / 4;
-  for (let i = 0; i < d.length; i += 4) { const g = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000 | 0; d[i] = g; hist[g]++; }
-  let lo = 0, hi = 255, acc = 0;
-  while (lo < 255 && (acc += hist[lo]) < n * 0.02) lo++;
-  acc = 0; while (hi > 0 && (acc += hist[hi]) < n * 0.08) hi--;
-  const span = Math.max(1, hi - lo);
-  for (let i = 0; i < d.length; i += 4) { const v = Math.max(0, Math.min(255, (d[i] - lo) * 255 / span)); d[i] = d[i + 1] = d[i + 2] = v; }
-  ctx.putImageData(img, 0, 0);
-  return c;
-}
 function jpegDataUrl(c) {
   let q = 0.6, url = c.toDataURL('image/jpeg', q);
   while (url.length > 700000 && q > 0.25) { q -= 0.1; url = c.toDataURL('image/jpeg', q); }
   return url;
-}
-
-let worker = null, onLog = () => {};
-async function getWorker() {
-  if (worker) return worker;
-  const base = new URL('tess/', location.href).href;
-  worker = await Tesseract.createWorker(['est', 'eng'], 1, {
-    workerPath: base + 'worker.min.js', corePath: base + 'core/', langPath: base + 'lang', gzip: true,
-    logger: m => onLog(m),
-  });
-  await worker.setParameters({ tessedit_pageseg_mode: '4', preserve_interword_spaces: '1' });
-  return worker;
 }
 
 async function readReceipt(file) {
@@ -217,17 +253,14 @@ async function readReceipt(file) {
   const photo = jpegDataUrl(canvasOf(bmp, 1100));
   draft = { store: '', date: today(), total: '', items: [], photo, note: '' };
   go('reading');
-  onLog = m => {
-    const bar = $('#bar'), st = $('#st');
-    if (!bar || !st) return;
-    const p = Math.round((m.progress || 0) * 100);
-    if (m.status === 'recognizing text') { st.textContent = `Loen teksti… ${p}%`; bar.style.width = p + '%'; }
-    else if (/load|download|initializ/i.test(m.status)) { st.textContent = 'Valmistan ette (esimesel korral laeb ~10 MB)…'; bar.style.width = Math.max(3, p / 4) + '%'; }
+  const onProgress = p => {
+    const st = $('#st'), bar = $('#bar');
+    if (view !== 'reading' || !st) return;
+    if (p < 1) { st.textContent = `Laen lugemismootorit… ${Math.round(p * 100)}% (ainult esimesel korral)`; bar.style.width = Math.round(p * 100) + '%'; }
+    else { st.textContent = 'Loen tšekki…'; bar.style.width = '100%'; }
   };
   try {
-    const w = await getWorker();
-    const { data } = await w.recognize(enhance(canvasOf(bmp, 2400)));
-    const lines = (data.lines || []).map(l => ({ text: l.text, x0: l.bbox.x0, y0: l.bbox.y0, x1: l.bbox.x1, y1: l.bbox.y1 }));
+    const lines = await readLines(canvasOf(bmp, 2000), onProgress);
     const p = parse(lines);
     const sum = p.items.reduce((s, it) => s + it.price, 0);
     const total = p.total ?? sum;
@@ -245,7 +278,7 @@ async function readReceipt(file) {
 }
 
 function renderReading() {
-  slip(`<div class="top"><span><i class="chip" style="background:${colorOf(user.uid)}"></i><b>${esc(myName())}</b></span></div>
+  slip(`<div class="top"><span><i class="chip" style="background:${colorOf(myPid())}"></i><b>${esc(nameOfPid(myPid()))}</b></span></div>
     <img class="thumb" alt="Tšeki pilt" src="${esc(draft.photo)}">
     <div class="status"><span class="spin"></span><span id="st">Loen tšekki…</span></div><div class="bar"><i id="bar"></i></div>
     <div class="row"><button class="ghost" id="stop">Katkesta</button></div>`);
@@ -255,7 +288,7 @@ function renderReading() {
 /* ---------- review ---------- */
 function renderReview() {
   const d = draft;
-  slip(`<div class="top"><span><i class="chip" style="background:${colorOf(user.uid)}"></i><b>${esc(myName())}</b> maksis</span><button class="ghost small" id="cancel">Loobu</button></div>
+  slip(`<div class="top"><span><i class="chip" style="background:${colorOf(myPid())}"></i><b>${esc(nameOfPid(myPid()))}</b> maksis</span><button class="ghost small" id="cancel">Loobu</button></div>
     ${d.photo ? `<img class="thumb" alt="Tšeki pilt" src="${esc(d.photo)}">` : ''}
     ${d.note ? `<p class="warn">${esc(d.note)}</p>` : ''}
     <label class="f">Pood<input id="store" value="${esc(d.store)}" maxlength="60" placeholder="nt Rimi"></label>
@@ -292,12 +325,12 @@ function saveReceipt() {
   const d = draft, total = Math.round(num(d.total) * 100) / 100;
   const items = d.items.filter(it => String(it.name).trim() || num(it.price)).map(it => ({ name: String(it.name).trim(), price: Math.round(num(it.price) * 100) / 100 }));
   if (!total && !items.length) { toast('Sisesta vähemalt kogusumma'); return; }
-  const ref = doc(collection(db, 'receipts'));
+  const ref = doc(collection(db, 'households', hid, 'receipts'));
   const b = writeBatch(db);
-  b.set(ref, { buyerUid: user.uid, buyer: myName(), store: d.store.trim(), date: d.date || today(), total, items, hasPhoto: !!d.photo, createdAt: Date.now() });
-  if (d.photo) b.set(doc(db, 'photos', ref.id), { data: d.photo });
-  // Saved on the phone right away; it reaches the other phone as soon as there is internet.
-  b.commit().catch(e => { denied(e); toast('Salvestamine ebaõnnestus: ' + (e.code || 'viga')); });
+  b.set(ref, { pid: myPid(), by: user.uid, store: d.store.trim(), date: d.date || today(), total, items, hasPhoto: !!d.photo, createdAt: Date.now() });
+  if (d.photo) b.set(doc(db, 'households', hid, 'photos', ref.id), { data: d.photo });
+  // Saved on the phone right away; reaches the other phone as soon as there is internet.
+  b.commit().catch(e => toast('Salvestamine ebaõnnestus: ' + (e.code || 'viga')));
   draft = null;
   toast(`Salvestatud ✓ ${money(total)} €`);
   go('home');
@@ -309,27 +342,27 @@ function renderList() {
   if (r) return renderDetail(r);
   slip(`<div class="top"><h1 style="margin:0">Tšekid</h1><button class="ghost small" id="back">Tagasi</button></div>
     ${totalsHtml()}<div class="dash"></div>
-    <div>${receipts.length ? receipts.map(x => `<button class="it" data-id="${esc(x.id)}"><span><i class="chip" style="background:${colorOf(x.buyerUid)}"></i>${esc(x.store || 'Tšekk')}</span><span class="amt">${money(num(x.total))} €</span><small>${esc(showDate(x.date))} · ${esc(nameOf(x))} · ${(x.items || []).length} rida</small></button>`).join('')
+    <div>${receipts.length ? receipts.map(x => `<button class="it" data-id="${esc(x.id)}"><span><i class="chip" style="background:${colorOf(x.pid)}"></i>${esc(x.store || 'Tšekk')}</span><span class="amt">${money(num(x.total))} €</span><small>${esc(showDate(x.date))} · ${esc(nameOfPid(x.pid))} · ${(x.items || []).length} rida</small></button>`).join('')
       : '<p class="sub">Tšekke veel pole.</p>'}</div>`);
   $('#back').onclick = () => go('home');
   app.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { openId = b.dataset.id; render(); window.scrollTo(0, 0); });
 }
 function renderDetail(r) {
-  slip(`<div class="top"><span><i class="chip" style="background:${colorOf(r.buyerUid)}"></i><b>${esc(nameOf(r))}</b> maksis</span><button class="ghost small" id="back">Tagasi</button></div>
+  slip(`<div class="top"><span><i class="chip" style="background:${colorOf(r.pid)}"></i><b>${esc(nameOfPid(r.pid))}</b> maksis</span><button class="ghost small" id="back">Tagasi</button></div>
     <h1>${esc(r.store || 'Tšekk')}</h1><p class="sub mono">${esc(showDate(r.date))}</p>
     ${r.hasPhoto ? '<img class="thumb" id="ph" alt="Tšeki pilt" hidden>' : ''}
     <table><tbody>${(r.items || []).map(it => `<tr><td>${esc(it.name)}</td><td class="amt">${money(num(it.price))}</td></tr>`).join('')}</tbody></table>
     <div class="tot"><span>KOKKU</span><span class="amt">${money(num(r.total))} €</span></div>
     <div class="row"><button class="danger" id="del">Kustuta tšekk</button></div>`);
   $('#back').onclick = () => { openId = null; render(); };
-  if (r.hasPhoto) getDoc(doc(db, 'photos', r.id)).then(s => {
+  if (r.hasPhoto) getDoc(doc(db, 'households', hid, 'photos', r.id)).then(s => {
     const src = s.exists() ? String(s.data().data || '') : '';
     const img = $('#ph');
     if (img && openId === r.id && src.startsWith('data:image/')) { img.src = src; img.hidden = false; }
   }).catch(() => {});
   $('#del').onclick = () => confirmBox('Kustutada see tšekk?', () => {
     const b = writeBatch(db);
-    b.delete(doc(db, 'receipts', r.id)); b.delete(doc(db, 'photos', r.id));
+    b.delete(doc(db, 'households', hid, 'receipts', r.id)); b.delete(doc(db, 'households', hid, 'photos', r.id));
     b.commit().catch(e => toast('Kustutamine ebaõnnestus: ' + (e.code || 'viga')));
     openId = null; toast('Kustutatud'); render();
   });
