@@ -2,7 +2,8 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, onAuthStateChanged, signInAnonymously } from 'firebase/auth';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, getDoc, getDocFromServer, setDoc, updateDoc, onSnapshot, query, orderBy, limit, writeBatch,
+  collection, doc, getDoc, getDocs, getDocFromServer, setDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, writeBatch,
+  terminate, clearIndexedDbPersistence,
 } from 'firebase/firestore';
 import { firebaseConfig } from './firebase-config.js';
 import { parse, isoOf } from './parser.js';
@@ -29,6 +30,7 @@ function toast(msg, ms = 2600) { toastEl.textContent = msg; toastEl.hidden = fal
 const store = {
   get() { try { return localStorage.getItem('hid'); } catch { return null; } },
   set(v) { try { localStorage.setItem('hid', v); } catch {} try { document.cookie = `hid=${v};max-age=315360000;path=/;SameSite=Strict;Secure`; } catch {} },
+  clear() { try { localStorage.removeItem('hid'); } catch {} try { document.cookie = 'hid=;max-age=0;path=/'; } catch {} },
   fromCookie() { const m = /(?:^|;\s*)hid=([A-Za-z0-9]+)/.exec(document.cookie); return m ? m[1] : null; },
 };
 
@@ -117,7 +119,11 @@ function listen() {
   stopListening();
   go('loading');
   unsubs.push(onSnapshot(doc(db, 'households', hid), { includeMetadataChanges: true }, s => {
-    if (!s.exists()) { if (!s.metadata.fromCache) go('lost'); return; }
+    if (!s.exists() || s.data().deleted) {
+      if (s.metadata.fromCache) return;
+      stopListening(); store.clear(); hid = null; house = null; receipts = [];
+      toast('Ühised andmed on kustutatud', 4000); go('welcome'); return;
+    }
     house = s.data();
     if (!myPid()) { if (!s.metadata.fromCache) go('lost'); return; }
     if (['loading', 'lost', 'pick', 'welcome'].includes(view)) go('home');
@@ -281,7 +287,12 @@ function renderSettings() {
     <h2>Telefonid</h2>
     <div class="sum">${people().map(([id, p]) => `<span><i class="chip" style="background:${colorOf(id)}"></i>${esc(p.name)}${id === pid ? ' (sina)' : ''}</span><span></span>`).join('')}</div>
     <div class="row"><button id="inv">Ühenda telefon (QR)</button></div>
-    <p class="note">QR-koodiga saab liituda teine inimene või tagasi ühendada telefon, mis kaotas ühenduse.</p>`);
+    <p class="note">QR-koodiga saab liituda teine inimene või tagasi ühendada telefon, mis kaotas ühenduse.</p>
+    <div class="dash"></div>
+    <h2 style="color:var(--red)">Kustuta kõik</h2>
+    <p class="sub">Kustutab jäädavalt kõik tšekid, pildid, nimed ja telefonide vahelise ühenduse – mõlemalt telefonilt.</p>
+    <button class="danger" id="wipe">Kustuta kõik andmed</button>`);
+  $('#wipe').onclick = confirmWipe;
   $('#back').onclick = back;
   $('#inv').onclick = () => go('invite');
   $('#savename').onclick = async () => {
@@ -537,6 +548,46 @@ function renderStats() {
     ${topProds.length ? `<table class="tbl"><thead><tr><th>Toode</th><th>Korda</th><th>Summa</th></tr></thead><tbody>${topProds.map(v => `<tr><td>${esc(v.name)}</td><td class="n">${v.n}</td><td class="amt">${eur(v.sum)}</td></tr>`).join('')}</tbody></table>` : '<p class="sub">Ridadega tšekke pole.</p>'}`);
   $('#back').onclick = back;
   app.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { statsPeriod = b.dataset.per; render(); });
+}
+
+function confirmWipe() {
+  const m = document.createElement('div'); m.className = 'modal';
+  m.innerHTML = `<div class="slip"><h2 style="margin-top:0;color:var(--red)">⚠ Hoiatus</h2>
+    <p>See kustutab <b>jäädavalt</b>:</p>
+    <ul style="margin:0 0 10px;padding-left:20px;line-height:1.7"><li>kõik ${receipts.length} tšekki ja nende pildid</li><li>kõigi nimed ja värvid</li><li>ühenduse teise telefoniga – ka tema rakendus läheb tühjaks</li></ul>
+    <p>Seda ei saa tagasi võtta. Kinnitamiseks kirjuta <b>KUSTUTA</b>.</p>
+    <input id="wipeword" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="KUSTUTA">
+    <div class="row"><button class="ghost" data-n>Loobu</button><button class="danger" data-y disabled>Kustuta kõik</button></div></div>`;
+  document.body.append(m);
+  const yes = m.querySelector('[data-y]'), inp = m.querySelector('#wipeword');
+  inp.oninput = () => { yes.disabled = inp.value.trim().toUpperCase() !== 'KUSTUTA'; };
+  m.querySelector('[data-n]').onclick = () => m.remove();
+  yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Kustutan…'; await wipeAll(); };
+}
+
+async function wipeAll() {
+  try {
+    // 1. every receipt and photo (as a member we're allowed to)
+    for (const name of ['receipts', 'photos']) {
+      const snap = await getDocs(collection(db, 'households', hid, name));
+      let b = writeBatch(db), n = 0;
+      for (const d of snap.docs) { b.delete(d.ref); if (++n === 400) { await b.commit(); b = writeBatch(db); n = 0; } }
+      if (n) await b.commit();
+    }
+    stopListening();
+    // 2. the household itself: names + who is connected
+    try { await deleteDoc(doc(db, 'households', hid)); }
+    catch { await setDoc(doc(db, 'households', hid), { deleted: true, members: {}, people: {}, created: 0 }); }
+  } catch (e) {
+    toast('Kustutamine ebaõnnestus: ' + (e.code || 'viga') + '. Kontrolli internetti ja proovi uuesti.', 6000);
+    document.querySelector('.modal')?.remove();
+    return;
+  }
+  // 3. this phone: forget the code, the cached data and the anonymous account
+  store.clear();
+  try { await auth.currentUser?.delete(); } catch {}
+  try { await terminate(db); await clearIndexedDbPersistence(db); } catch {}
+  location.replace(location.pathname);
 }
 
 function confirmBox(text, yes) {
