@@ -264,6 +264,7 @@ function renderHome() {
     <label class="cam">${CAM}<b>Pildista tšekk</b><input type="file" accept="image/*" capture="environment" id="file"></label>
     <div class="row"><button class="ghost" id="manual">Sisesta käsitsi</button><button class="ghost" id="gallery">Vali galeriist</button></div>
     <input type="file" accept="image/*" id="gfile" hidden>
+    ${backupDue() ? `<div class="remind"><span>${esc(backupText())}</span><div class="row" style="margin-top:8px"><button class="ghost small" id="later">Hiljem</button><button class="small" id="dobackup">Tee varukoopia</button></div></div>` : ''}
     <div class="dash"></div>${totalsHtml()}
     <div class="row"><button class="ghost" id="all">Kõik tšekid (${receipts.length})</button><button class="ghost" id="stats">Statistika</button></div>
     ${people().length < 2 ? '<p class="note">Teine inimene pole veel liitunud – Seaded → Ühenda telefon.</p>' : ''}
@@ -276,6 +277,10 @@ function renderHome() {
   $('#all').onclick = () => { openId = null; go('list'); };
   $('#stats').onclick = () => go('stats');
   $('#set').onclick = () => go('settings');
+  if ($('#dobackup')) {
+    $('#dobackup').onclick = () => downloadBackup().then(() => render());
+    $('#later').onclick = () => { local.set('backupSnooze', Date.now() + DAY); render(); };
+  }
   bindMonths();
   // Fetch the reading engine in the background so the first photo is quick.
   if (navigator.connection?.saveData !== true) setTimeout(() => initOcr().catch(() => {}), 1500);
@@ -295,10 +300,16 @@ function renderSettings() {
     <div class="row"><button id="inv">Ühenda telefon (QR)</button></div>
     <p class="note">QR-koodiga saab liituda teine inimene või tagasi ühendada telefon, mis kaotas ühenduse.</p>
     <div class="dash"></div>
+    <h2>Varukoopia</h2>
+    <p class="sub">${esc(backupText(true))} Fail sisaldab kõiki tšekke, ridu, summasid ja nimesid, aga mitte pilte.</p>
+    <div class="row"><button id="backup">Laadi alla</button><label class="btn ghost" style="position:relative">Taasta failist<input type="file" accept=".json,application/json" id="restore" style="position:absolute;inset:0;opacity:0"></label></div>
+    <div class="dash"></div>
     <h2 style="color:var(--red)">Kustuta kõik</h2>
     <p class="sub">Kustutab jäädavalt kõik tšekid, pildid, nimed ja telefonide vahelise ühenduse – mõlemalt telefonilt.</p>
     <button class="danger" id="wipe">Kustuta kõik andmed</button>`);
   $('#wipe').onclick = confirmWipe;
+  $('#backup').onclick = () => downloadBackup().then(() => render());
+  $('#restore').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) restoreBackup(f); };
   $('#back').onclick = back;
   $('#inv').onclick = () => go('invite');
   $('#savename').onclick = async () => {
@@ -563,6 +574,92 @@ function renderStats() {
     ${topProds.length ? `<table class="tbl"><thead><tr><th>Toode</th><th>Korda</th><th>Summa</th></tr></thead><tbody>${topProds.map(v => `<tr><td>${esc(v.name)}</td><td class="n">${v.n}</td><td class="amt">${eur(v.sum)}</td></tr>`).join('')}</tbody></table>` : '<p class="sub">Ridadega tšekke pole.</p>'}`);
   $('#back').onclick = back;
   app.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { statsPeriod = b.dataset.per; render(); });
+}
+
+
+/* ---------- backup (receipts without photos) ---------- */
+const DAY = 86400000;
+const local = {
+  get(k) { try { return +localStorage.getItem(k) || 0; } catch { return 0; } },
+  set(k, v) { try { localStorage.setItem(k, String(v)); } catch {} },
+};
+function backupDue() {
+  if (!receipts.length) return false;
+  const now = Date.now();
+  if (!local.get('firstSeen')) local.set('firstSeen', now);
+  if (local.get('backupSnooze') > now) return false;
+  return now - (local.get('lastBackup') || local.get('firstSeen')) >= 3 * DAY;
+}
+function backupText(long) {
+  const t = local.get('lastBackup');
+  if (!t) return long ? 'Varukoopiat pole sellest telefonist veel tehtud.' : 'Sa pole veel varukoopiat teinud. Tee see, et tšekid oleksid ka oma failis alles.';
+  const days = Math.floor((Date.now() - t) / DAY);
+  const when = days === 0 ? 'täna' : days === 1 ? 'eile' : `${days} päeva tagasi`;
+  return long ? `Viimane varukoopia: ${when} (${new Date(t).toLocaleDateString('et-EE')}).` : `Viimane varukoopia tehti ${when}. Aeg teha uus.`;
+}
+
+async function downloadBackup() {
+  const data = {
+    app: 'tsekkihaldur', version: 1, exported: new Date().toISOString(),
+    people: Object.fromEntries(people().map(([pid, p]) => [pid, { name: p.name, color: p.color || null }])),
+    receipts: receipts.map(r => ({ id: r.id, pid: r.pid, payer: nameOfPid(r.pid), store: r.store || '', date: r.date || '', total: num(r.total), items: (r.items || []).map(it => ({ name: it.name, price: it.price ?? null })), createdAt: r.createdAt || null })),
+  };
+  const name = `tsekkihaldur-varukoopia-${today()}.json`;
+  const file = new File([JSON.stringify(data, null, 1)], name, { type: 'application/json' });
+  let ok = false;
+  // iPhone home-screen apps can't download directly: use the share sheet ("Save to Files").
+  if (isIOS && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); ok = true; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  if (!ok) {
+    const url = URL.createObjectURL(file), a = document.createElement('a');
+    a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  local.set('lastBackup', Date.now()); local.set('backupSnooze', 0);
+  toast(`Varukoopia: ${receipts.length} tšekki`);
+}
+
+async function restoreBackup(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { return toast('See pole Tšekkihalduri varukoopia'); }
+  if (!data || data.app !== 'tsekkihaldur' || !Array.isArray(data.receipts)) return toast('See pole Tšekkihalduri varukoopia');
+  const have = new Set(receipts.map(r => r.id));
+  const fresh = data.receipts.filter(r => r && typeof r.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(r.id) && !have.has(r.id));
+  const m = document.createElement('div'); m.className = 'modal';
+  m.innerHTML = `<div class="slip"><h2 style="margin-top:0">Taasta varukoopia</h2>
+    <p>Failis on ${data.receipts.length} tšekki${data.exported ? ` (${esc(new Date(data.exported).toLocaleDateString('et-EE'))})` : ''}.</p>
+    <p><b>${fresh.length}</b> neist lisatakse, ${data.receipts.length - fresh.length} on juba olemas ja jäävad puutumata. Pilte varukoopias pole.</p>
+    <div class="row"><button class="ghost" data-n>Loobu</button><button data-y ${fresh.length ? '' : 'disabled'}>Taasta</button></div></div>`;
+  document.body.append(m);
+  m.querySelector('[data-n]').onclick = () => m.remove();
+  m.querySelector('[data-y]').onclick = async () => {
+    m.querySelector('[data-y]').disabled = true; m.querySelector('[data-y]').textContent = 'Taastan…';
+    try {
+      // match people: same id → same name → add as a new name
+      const pidMap = {}, newPeople = {};
+      const byName = Object.fromEntries(people().map(([pid, p]) => [p.name.toLowerCase(), pid]));
+      for (const [pid, p] of Object.entries(data.people || {})) {
+        if (house.people[pid]) pidMap[pid] = pid;
+        else if (byName[String(p.name || '').toLowerCase()]) pidMap[pid] = byName[String(p.name).toLowerCase()];
+        else if (/^[A-Za-z0-9]{4,20}$/.test(pid) && p.name) { pidMap[pid] = pid; newPeople[`people.${pid}`] = { name: String(p.name).slice(0, 24), added: Date.now() }; }
+      }
+      if (Object.keys(newPeople).length) await updateDoc(doc(db, 'households', hid), newPeople);
+      let b = writeBatch(db), n = 0;
+      for (const r of fresh) {
+        const pid = pidMap[r.pid] || myPid();
+        b.set(doc(db, 'households', hid, 'receipts', r.id), {
+          pid, by: user.uid, store: String(r.store || '').slice(0, 60), date: /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : today(),
+          total: Math.round(num(r.total) * 100) / 100,
+          items: (Array.isArray(r.items) ? r.items : []).slice(0, 200).map(it => ({ name: String(it?.name || '').slice(0, 80), price: it?.price == null ? null : Math.round(num(it.price) * 100) / 100 })),
+          hasPhoto: false, createdAt: +r.createdAt || Date.now(), restoredAt: Date.now(),
+        });
+        if (++n === 400) { await b.commit(); b = writeBatch(db); n = 0; }
+      }
+      if (n) await b.commit();
+      m.remove(); toast(`Taastatud ${fresh.length} tšekki ✓`);
+    } catch (e) { m.remove(); toast('Taastamine ebaõnnestus: ' + (e.code || e.message || 'viga'), 5000); }
+  };
 }
 
 function confirmWipe() {
