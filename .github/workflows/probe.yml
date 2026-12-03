@@ -1,0 +1,19 @@
+name: probe
+on:
+  push:
+    branches: [probe-paddle]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: |
+          mkdir p && cd p && npm init -y >/dev/null && npm i ppu-paddle-ocr onnxruntime-web jsqr qrcode-generator --no-audit --no-fund 2>&1 | tail -3
+          echo "=== versions"; node -e "for (const p of ['ppu-paddle-ocr','onnxruntime-web','jsqr','qrcode-generator']) console.log(p, require('./node_modules/'+p+'/package.json').version)"
+          echo "=== pkg.json"; cat node_modules/ppu-paddle-ocr/package.json
+          echo "=== files"; find node_modules/ppu-paddle-ocr -type f | grep -v node_modules/ppu-paddle-ocr/node_modules | head -80
+          echo "=== catalogue"; f=$(find node_modules/ppu-paddle-ocr -name 'model-catalogue*' | head -3); for x in $f; do echo "--- $x"; cat $x | head -c 6000; echo; done
+          echo "=== types"; for x in $(find node_modules/ppu-paddle-ocr -name '*.d.ts' | grep -iE 'interface|types|service|index' | head -8); do echo "--- $x"; head -c 5000 $x; echo; done
+          echo "=== ppu-ocv"; cat node_modules/ppu-ocv/package.json 2>/dev/null | head -40
+          echo "=== ort dist"; ls node_modules/onnxruntime-web/dist | head -60
