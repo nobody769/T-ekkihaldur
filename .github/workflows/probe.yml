@@ -10,41 +10,9 @@ jobs:
         with: { node-version: "22" }
       - run: |
           mkdir p && cd p && npm init -y >/dev/null && npm i ppu-paddle-ocr onnxruntime-node onnxruntime-web --no-audit --no-fund 2>&1 | tail -2
-          echo "=== base result types"; find node_modules/ppu-paddle-ocr/core -name 'base-paddle-ocr.service.d.ts' -exec head -c 4000 {} \;
-          echo; echo "=== PaddleOptions"; grep -n -A40 'export type PaddleOptions' node_modules/ppu-paddle-ocr/interface.d.ts | head -70
-          echo "=== RecognizeOptions"; grep -n -A25 'export type RecognizeOptions' node_modules/ppu-paddle-ocr/interface.d.ts | head -30
-          echo "=== latin url"; grep -o 'V5_LATIN_MOBILE_MODEL=[^;]*;' node_modules/ppu-paddle-ocr/model-catalogue.js
-          echo "=== web index"; head -c 1500 node_modules/ppu-paddle-ocr/web/index.js; echo
-          echo "=== web initialize"; grep -o '.\{0,300\}wasmPaths.\{0,300\}' -r node_modules/ppu-paddle-ocr/web | head -5
-          echo "=== web opencv"; grep -o '.\{0,200\}opencv.\{0,200\}' node_modules/ppu-paddle-ocr/web/paddle-ocr.service.web.js | head -5
-          pip install pillow -q 2>&1 | tail -1
-          python3 - <<'PY'
-          from PIL import Image, ImageDraw, ImageFont
-          import glob
-          f = ImageFont.truetype(glob.glob('/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf')[0], 26)
-          rows = ["RIMI Mustamäe","Reg.kood 10263574","Kehtib kuni 02.12.26","Piim 2,5% 1L        1,29 A","Rukkileib Õie       2,15 A","Šokolaad Äädikas    3,49 A","Banaan","1,234 kg x 1,29      1,59 A","Allahindlus         -0,30","VAHESUMMA           8,22","KM 22%              1,48","KOKKU EUR           8,22","Kaardimakse         8,22","30.11.2026 14:22"]
-          im = Image.new('L',(620,60+len(rows)*40),235); d=ImageDraw.Draw(im)
-          for i,r in enumerate(rows): d.text((30,30+i*40), r, font=f, fill=40)
-          im = im.rotate(1.5, expand=True, fillcolor=235)
-          im.save('receipt.png')
-          PY
-          cat > t.mjs <<'JS'
-          import fs from 'node:fs';
-          import { PaddleOcrService, V6_SMALL_MODEL, V5_LATIN_MOBILE_MODEL, V6_TINY_MODEL } from 'ppu-paddle-ocr';
-          const buf = fs.readFileSync('receipt.png');
-          const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-          for (const [name, model] of [['v6small', V6_SMALL_MODEL], ['v5latin', V5_LATIN_MOBILE_MODEL], ['v6tiny', V6_TINY_MODEL]]) {
-            try {
-              const s = new PaddleOcrService({ model });
-              await s.initialize();
-              const t0 = Date.now();
-              const r = await s.recognize(ab);
-              console.log('=== RESULT', name, Date.now() - t0, 'ms');
-              console.log(JSON.stringify(r, (k, v) => typeof v === 'number' ? Math.round(v * 100) / 100 : v).slice(0, 2500));
-              console.log('--- text\n' + r.text);
-              await s.destroy?.();
-            } catch (e) { console.log('=== FAIL', name, e && e.stack || e); }
-          }
-          JS
-          node t.mjs 2>&1 | grep -v '^\s*$' | head -150
-          echo "=== sizes"; for u in detection/ort/PP-OCRv6_small_det.ort recognition/ort/PP-OCRv6_small_rec.ort recognition/ppocrv6_dict.txt; do curl -sIL https://huggingface.co/snowfluke/ppu-paddle-ocr-models/resolve/main/$u | grep -i '^content-length' | tail -1; done
+          echo "=== ProcessingOptions"; grep -n -B2 -A22 'export type ProcessingOptions' node_modules/ppu-paddle-ocr/interface.d.ts
+          echo "=== web imports"; grep -o 'import[^;]*from"[^"]*"' node_modules/ppu-paddle-ocr/web/*.js | sort -u | head -30
+          echo "=== ocv web"; ls node_modules/ppu-ocv/ node_modules/ppu-ocv/web 2>/dev/null | head -40; grep -o '"exports".\{0,800\}' node_modules/ppu-ocv/package.json | head -c 900
+          echo; echo "=== opencv load"; grep -o '.\{0,250\}opencv.\{0,250\}' node_modules/ppu-paddle-ocr/web/paddle-ocr.service.web.js | head -4
+          echo "=== ort files"; ls node_modules/onnxruntime-web/dist | grep -E 'wasm|mjs' | head -30
+          echo "=== fetch cache"; grep -o '.\{0,200\}caches\.open.\{0,200\}\|.\{0,200\}indexedDB.\{0,200\}' -r node_modules/ppu-paddle-ocr/web node_modules/ppu-paddle-ocr/core 2>/dev/null | head -4
