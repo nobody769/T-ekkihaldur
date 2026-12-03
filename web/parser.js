@@ -8,7 +8,7 @@
 const priceRe = /(?<![\d.,])(-?\s?\d{1,5}[.,]\s?\d{2})(-?)(?:\s*(?:€|EUR|eur))?(?:\s+[A-Za-z]{1,2}){0,2}\s*$/;
 const totalRe = /\b(KOKKU|SUMMA|TASUDA|TASUMISELE|MAKSTA|MAKSMISELE|TOTAL)\b/;
 const vatRe = /\bKM\b|\bKM-?TA\b|\bKMKR\b/;
-const qtyRe = /^\d+([.,]\d+)?\s*(TK|KG|G|L|X|×|\*)(\b|\s|$)/i;
+const qtyRe = /^\d+([.,]\s?\d+)?\s*(TK|KG|G|L|X|×|\*)(\b|\s|$)/i;
 const codeRe = /^\d{4,}\s+/;
 const dateRe = /(?<!\d)(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)/g;
 const isoRe = /(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)/g;
@@ -24,6 +24,9 @@ const chains = ['RIMI', 'SELVER', 'PRISMA', 'MAXIMA', 'LIDL', 'COOP', 'KONSUM', 
   'DEPO', 'BAUHOF', 'K-RAUTA', 'ESPAK', 'JYSK', 'PEPCO', 'ACTION', 'TOKMANNI', 'MCDONALD', 'HESBURGER', 'BOLT', 'WOLT'];
 
 const letters = s => (s.match(/\p{L}/gu) || []).length;
+// fix typical reader slips: "A1lahindlus" → "Allahindlus", "1" between letters → "l"
+const fixText = s => s.replace(/(\p{L})1(?=\p{L})/gu, '$1l').replace(/\bA1l/g, 'All');
+const vatLineRe = /^[A-Z]?\s*=\s*\d+[.,]\d+\s*%/;
 
 /** lines: [{text, x0, y0, x1, y1}] */
 /** Rows with the reader's confidence for the rightmost piece (where the price is). */
@@ -62,7 +65,9 @@ export function parse(lines, now = new Date()) {
   const items = [], orphans = [];
   let total = null, expectTotal = false, pending = null;
 
-  for (const { text: row, conf } of rd) {
+  let discountsSoFar = 0;
+  for (const { text: raw, conf } of rd) {
+    const row = fixText(raw);
     const up = row.toUpperCase();
     const m = row.match(priceRe);
     const price = m ? priceOf(m) : null;
@@ -74,7 +79,7 @@ export function parse(lines, now = new Date()) {
     if (expectTotal && m && price != null && m.index <= 2) { total = Math.abs(price); break; }
     expectTotal = false;
 
-    if (vatRe.test(up) || skipWords.some(w => up.includes(w))) { pending = null; continue; }
+    if (vatRe.test(up) || vatLineRe.test(up) || skipWords.some(w => up.includes(w))) { pending = null; continue; }
 
     if (!m || price == null) {
       const pm = row.match(partialRe), pname = pm ? row.slice(0, pm.index).trim() : '';
@@ -88,13 +93,19 @@ export function parse(lines, now = new Date()) {
     if (Math.abs(price) >= 10000) continue;
 
     let name = row.slice(0, m.index).trim();
-    if ((!name || qtyRe.test(name)) && pending) name = pending;
+    // second line of a long name ("Delikatesshakkliha MAKS&MOORITS," + "300g  3,99")
+    if (pending && name && letters(name) < 3 && /,\s*$/.test(pending) && !/[X×*]/i.test(name)) name = pending + ' ' + name;
+    else if ((!name || qtyRe.test(name)) && pending) name = pending;
     else if (letters(name) < 2) continue;
     else if (pending) orphans.push(pending);
 
     let value = price;
-    if (discountWords.some(w => up.includes(w))) value = -Math.abs(value);
+    const isDiscount = discountWords.some(w => up.includes(w));
+    // "Allahindlus 1,70" printed without a minus that equals the discounts above = the receipt's summary line
+    if (isDiscount && price > 0 && discountsSoFar < 0 && Math.abs(price + discountsSoFar) < 0.011) { pending = null; continue; }
+    if (isDiscount) value = -Math.abs(value);
     value = Math.round(value * 100) / 100;
+    if (value < 0) discountsSoFar = Math.round((discountsSoFar + value) * 100) / 100;
     if (conf < SURE) items.push({ name: cleanName(name), price: null, hint: String(Math.abs(value)) });
     else items.push({ name: cleanName(name), price: value });
     pending = null;

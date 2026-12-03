@@ -22,5 +22,19 @@ check('digits must fit', prices(r), [null, 1]);
 r = parse(L([...head, ['PIIM 1L', '0.6'], ['LEIB', '1.38'], ['KOKKU EUR', '2.00']]), now);
 check('one missing', prices(r), [0.62, 1.38]);
 
+// Maxima receipt as the phone read it (multi-line names, "1, 25 X 2 tk", "A1lahindlus", discount summary)
+r = parse(L([['MAXIMA'], ['Maxima Eesti OÜ', 'Reg. Nr. 10765896'], ['Sütiste tee 28, Tallinn'], ['KMKR kood: EE100702800'], ['Kviitung nr. 101/881'],
+  ['Lastevorst M&M, 300g'], ['1, 25 X 2 tk', '2,50 A'], ['Delikatesshakkliha MAKS&MOORITS,'], ['300g', '3,99 A'], ['Röstsai Tosta EESTI PAGAR 500g', '0,99 A'],
+  ['Pereviiner RAKVERE, 500g', '1,75 A'], ['Juust Tilsit FARM MILK viilutatud,'], ['500g', '2,15 A'], ['Eesti piim FARM MILK 2,5%, 1L kile'], ['0,55 X 3 tk', '1,65 A'],
+  ['Õrrekanade munad M EXTRA LINE 10tk', '2,79 A'], ['A1lahindlus (Lõpphind 1,99)', '-0,80 A'], ['Kodune Seljanka SALVEST 530g', '4,49 A'],
+  ['A1lahindlus (Lõpphind 3,59)', '-0,90 A'], ['Sibul, kg'], ['0,37 X 0.354 kg', '0,13 A'], ['Allahindlus', '1,70'], ['ilma KM-ta KM koos KM-ga'],
+  ['A=24,0% 15,11 3,63', '18,74'], ['Kokku maksta', '18,74'], ['Makstud( Pangakaart )', '18,74']]), now);
+check('maxima store', r.store, 'Maxima');
+check('maxima total', r.total, 18.74);
+check('maxima rows add up', Math.round(r.items.reduce((a, i) => a + i.price, 0) * 100) / 100, 18.74);
+check('maxima names', r.items.map(i => i.name).slice(0, 3), ['Lastevorst M&M, 300g', 'Delikatesshakkliha MAKS&MOORITS, 300g', 'Röstsai Tosta EESTI PAGAR 500g']);
+check('maxima discount name', r.items[7].name, 'Allahindlus (Lõpphind 1,99)');
+check('maxima count', r.items.length, 11);
+
 if (fails.length) { console.log('PARSER FAILS:\n' + fails.join('\n')); process.exit(1); }
 console.log('parser tests ok');
