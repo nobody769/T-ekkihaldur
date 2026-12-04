@@ -138,6 +138,7 @@ function listen() {
   unsubs.push(onSnapshot(query(collection(db, 'households', hid, 'receipts'), orderBy('createdAt', 'desc'), limit(1000)), { includeMetadataChanges: true }, s => {
     receipts = s.docs.map(d => ({ id: d.id, ...d.data() }));
     loaded = !s.metadata.fromCache || loaded;
+    if (!s.metadata.fromCache) checkMilk();
     if (['home', 'list', 'stats'].includes(view)) render();
   }, () => {}));
 }
@@ -494,6 +495,42 @@ function renderDetail(r) {
   });
 }
 
+
+/* ---------- milk ---------- */
+// "Piim", "PIIM 2.5% FARMI 1L", "Eesti piim FARM MILK", "täispiim", "kohvipiim" – but not "Juust … FARM MILK" or "piimašokolaad".
+const isMilk = name => /piim(?![a-zõäöüšž])/i.test(String(name || '')) && !/juust|jäätis|šokol|sokol|kohvikoor/i.test(String(name || ''));
+const MILK_STEP = 20;
+function milkStats(rs = receipts) {
+  let sum = 0, n = 0;
+  for (const r of rs) for (const it of r.items || []) if (isMilk(it.name) && it.price != null && num(it.price) > 0) { sum += num(it.price); n++; }
+  return { sum: Math.round(sum * 100) / 100, n };
+}
+const MILK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M8 2h8v3l2 3v14H6V8l2-3z"/><path d="M6 8h12"/><path d="M9 13h6v5H9z"/></svg>';
+
+/** Every 20 € spent on milk, both phones celebrate once (each phone remembers which milestones it has shown). */
+function checkMilk() {
+  const level = Math.floor(milkStats().sum / MILK_STEP);
+  let seen = -1;
+  try { seen = localStorage.getItem('milkLevel-' + hid); seen = seen == null ? -1 : +seen; } catch {}
+  try { localStorage.setItem('milkLevel-' + hid, String(level)); } catch {}
+  if (seen >= 0 && level > seen && level > 0) milkParty(level * MILK_STEP);
+}
+
+function milkParty(amount) {
+  const box = document.createElement('div');
+  box.className = 'milkparty';
+  const drops = Array.from({ length: 36 }, () => {
+    const x = Math.random() * 100, d = 1.6 + Math.random() * 1.6, delay = Math.random() * 0.9, sz = 10 + Math.random() * 16;
+    return `<i style="left:${x}%;width:${sz}px;height:${sz * 1.3}px;animation-duration:${d}s;animation-delay:${delay}s"></i>`;
+  }).join('');
+  box.innerHTML = `${drops}<div class="milkcard">${MILK_SVG}<b>${money(amount)} € piima peale!</b><span>Järjekordne ${MILK_STEP} € täis 🎉</span></div>`;
+  document.body.append(box);
+  try { navigator.vibrate?.([80, 60, 80]); } catch {}
+  const close = () => box.remove();
+  box.onclick = close;
+  setTimeout(close, 4200);
+}
+
 /* ---------- statistics ---------- */
 let statsPeriod = 'm1';
 const PERIODS = [['m1', 'See kuu'], ['m3', '3 kuud'], ['y', 'Aasta'], ['all', 'Kokku']];
@@ -567,6 +604,17 @@ function renderStats() {
     </div>
     <p class="note" style="margin-top:4px">Kõrgeim: ${eur(maxB === 1 && !total ? 0 : maxB)}</p>
 
+    ${(() => {
+      const all = milkStats(), per = milkStats(rs);
+      const toNext = Math.round((MILK_STEP - (all.sum % MILK_STEP)) * 100) / 100;
+      const pct = (all.sum % MILK_STEP) / MILK_STEP * 100;
+      return `<h2>Piim</h2><div class="milkbox">
+        <div class="milkhead">${MILK_SVG}<div><b class="amt">${eur(per.sum)}</b><span>${per.n} piima · ${esc(statsPeriod === 'all' ? 'kogu aeg' : 'see periood')}</span></div></div>
+        <div class="track"><i style="width:${pct.toFixed(1)}%;background:#f1f1ee"></i></div>
+        <small>Kokku kogu aeg ${eur(all.sum)} · järgmise ${MILK_STEP} €-ni veel ${eur(toNext)}</small>
+        <button class="ghost small" id="milktest" style="margin-top:10px">Näita efekti</button></div>`;
+    })()}
+
     <h2>Poed</h2>
     ${topShops.length ? `<table class="tbl"><thead><tr><th>Pood</th><th>Korda</th><th>Summa</th></tr></thead><tbody>${topShops.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${v.n}</td><td class="amt">${eur(v.sum)}</td></tr>`).join('')}</tbody></table>` : '<p class="sub">Andmeid pole.</p>'}
 
@@ -574,6 +622,7 @@ function renderStats() {
     ${topProds.length ? `<table class="tbl"><thead><tr><th>Toode</th><th>Korda</th><th>Summa</th></tr></thead><tbody>${topProds.map(v => `<tr><td>${esc(v.name)}</td><td class="n">${v.n}</td><td class="amt">${eur(v.sum)}</td></tr>`).join('')}</tbody></table>` : '<p class="sub">Ridadega tšekke pole.</p>'}`);
   $('#back').onclick = back;
   app.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { statsPeriod = b.dataset.per; render(); });
+  $('#milktest').onclick = () => milkParty(Math.max(MILK_STEP, Math.floor(milkStats().sum / MILK_STEP) * MILK_STEP));
 }
 
 
