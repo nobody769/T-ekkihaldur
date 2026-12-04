@@ -523,9 +523,8 @@ function milkParty(amount) {
     const x = Math.random() * 100, d = 1.6 + Math.random() * 1.6, delay = Math.random() * 0.9, sz = 10 + Math.random() * 16;
     return `<i style="left:${x}%;width:${sz}px;height:${sz * 1.3}px;animation-duration:${d}s;animation-delay:${delay}s"></i>`;
   }).join('');
-  box.innerHTML = `${drops}<div class="milkcard">${MILK_SVG}<b>${amount} pakki piima!</b><span>Järjekordsed ${MILK_STEP} pakki täis 🎉</span></div>`;
+  box.innerHTML = drops;
   document.body.append(box);
-  try { navigator.vibrate?.([80, 60, 80]); } catch {}
   const close = () => box.remove();
   box.onclick = close;
   setTimeout(close, 4200);
@@ -650,8 +649,7 @@ function renderStats() {
         <div class="milkhead">${MILK_SVG}<div><b>${per.packs} pakki</b><span>${eur(per.sum)} · ${esc(statsPeriod === 'all' ? 'kogu aeg' : 'see periood')}</span></div></div>
         <div class="track"><i style="width:${pct.toFixed(1)}%;background:#f1f1ee"></i></div>
         <small>Kokku kogu aeg ${all.packs} pakki (${eur(all.sum)}) · järgmise ${MILK_STEP} pakini veel ${left}</small>
-        <p class="note" id="milkprog" style="margin:6px 0 0">${backfill ? `Loen vanadelt tšekkidelt piimapakke… ${backfill.done}/${backfill.total}` : waiting ? `${waiting} vana tšeki pakiarv on veel lugemata…` : ''}</p>
-        <button class="ghost small" id="milktest" style="margin-top:10px">Näita efekti</button></div>`;
+        <p class="note" id="milkprog" style="margin:6px 0 0">${backfill ? `Loen vanadelt tšekkidelt piimapakke… ${backfill.done}/${backfill.total}` : waiting ? `${waiting} vana tšeki pakiarv on veel lugemata…` : ''}</p></div>`;
     })()}
 
     <h2>Poed</h2>
@@ -661,7 +659,6 @@ function renderStats() {
     ${topProds.length ? `<table class="tbl"><thead><tr><th>Toode</th><th>Korda</th><th>Summa</th></tr></thead><tbody>${topProds.map(v => `<tr><td>${esc(v.name)}</td><td class="n">${v.n}</td><td class="amt">${eur(v.sum)}</td></tr>`).join('')}</tbody></table>` : '<p class="sub">Ridadega tšekke pole.</p>'}`);
   $('#back').onclick = back;
   app.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { statsPeriod = b.dataset.per; render(); });
-  $('#milktest').onclick = () => milkParty(Math.max(MILK_STEP, Math.floor(milkStats().packs / MILK_STEP) * MILK_STEP));
   if (receipts.some(needsQty)) setTimeout(() => backfillMilkQty(), 300);
 }
 

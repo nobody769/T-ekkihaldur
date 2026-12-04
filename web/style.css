@@ -104,12 +104,12 @@ td.p input.guess{color:#ffa14a;border-bottom-color:#ffa14a}
 .milkhead{display:flex;gap:12px;align-items:center}.milkhead svg{width:40px;height:40px;flex:none}
 .milkhead b{display:block;font-size:24px;text-align:left}.milkhead span{color:var(--mute);font-size:13px}
 .milkbox small{color:var(--mute);font-size:13px}
-.milkparty{position:fixed;inset:0;z-index:20;pointer-events:auto;overflow:hidden;background:radial-gradient(circle at 50% 45%,#ffffff22,#0009 70%);animation:mpfade 4.2s ease forwards}
+.milkparty{position:fixed;inset:0;z-index:20;pointer-events:none;overflow:hidden;animation:mpfade 4.2s ease forwards}
 .milkparty i{position:absolute;top:-40px;background:#fff;border-radius:50% 50% 50% 50%/60% 60% 40% 40%;box-shadow:inset -3px -3px 0 #d9e6f2;animation:drop linear infinite;opacity:.95}
 .milkcard{position:absolute;left:50%;top:45%;transform:translate(-50%,-50%) scale(.6);background:#fff;color:#111;border-radius:22px;padding:22px 26px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:6px;box-shadow:0 20px 60px #0008;animation:pop .5s cubic-bezier(.2,1.6,.4,1) .1s forwards;min-width:240px}
 .milkcard svg{width:56px;height:56px}.milkcard b{font-size:24px}.milkcard span{color:#555}
 @keyframes drop{to{transform:translateY(115vh) rotate(25deg)}}
 @keyframes pop{to{transform:translate(-50%,-50%) scale(1)}}
 @keyframes mpfade{0%,85%{opacity:1}100%{opacity:0}}
-@media(prefers-reduced-motion:reduce){.milkparty i{display:none}.milkcard{animation:none;transform:translate(-50%,-50%)}}
+
 td.q{width:44px}td.q input{text-align:center;padding:6px 0;font-family:ui-monospace,"SF Mono","Roboto Mono",monospace}
