@@ -35,6 +35,7 @@ check('maxima rows add up', Math.round(r.items.reduce((a, i) => a + i.price, 0) 
 check('maxima names', r.items.map(i => i.name).slice(0, 3), ['Lastevorst M&M, 300g', 'Delikatesshakkliha MAKS&MOORITS, 300g', 'Röstsai Tosta EESTI PAGAR 500g']);
 check('maxima discount name', r.items[7].name, 'Allahindlus (Lõpphind 1,99)');
 check('maxima count', r.items.length, 11);
+check('maxima qty', r.items.map(i => i.qty), [2, 1, 1, 1, 1, 3, 1, 1, 1, 1, 1]);
 
 // Lidl: "Allahindlus kokku" must not be the total, Tasuda is
 r = parse(L([['Lidl Eesti OÜ'], ['A. H. Tammsaare tee 47, Tallinn'], ['Reg. nr. 14131773'], ['KMKR nr. EE101924962'], ['Tallinn Akadeemia tee 31 pood'],
@@ -43,6 +44,7 @@ r = parse(L([['Lidl Eesti OÜ'], ['A. H. Tammsaare tee 47, Tallinn'], ['Reg. nr.
 check('lidl total', r.total, 12.45);
 check('lidl rows', r.items.map(i => [i.name, i.price]), [['UVIC Hiina pelmeen', 9.27], ['RAKVERE Pereviiner', 1.69], ['Seahakkliha jahuta', 1.99], ['Allahindlus', -0.5]]);
 check('lidl store', r.store, 'Lidl');
+check('lidl qty', r.items.map(i => i.qty), [3, 1, 1, 1]);
 // see-through print (low confidence, no digits) is ignored
 r = parse([{ text: 'UVIC Hiina pelmeen', x0: 0, y0: 0, x1: 200, y1: 20, conf: 0.95 }, { text: 'sbiT', x0: 210, y0: 0, x1: 260, y1: 20, conf: 0.4 }, { text: '9,27 A', x0: 400, y0: 0, x1: 460, y1: 20, conf: 0.95 },
   { text: 'Tasuda', x0: 0, y0: 30, x1: 100, y1: 50, conf: 0.95 }, { text: '9,27', x0: 400, y0: 30, x1: 460, y1: 50, conf: 0.95 }], now);

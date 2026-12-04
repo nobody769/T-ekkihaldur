@@ -27,6 +27,18 @@ const letters = s => (s.match(/\p{L}/gu) || []).length;
 // fix typical reader slips: "A1lahindlus" → "Allahindlus", "1" between letters → "l"
 const fixText = s => s.replace(/\bA[1Il|]{2}ahind/gi, 'Allahind').replace(/(\p{L})11(?=\p{L})/gu, '$1ll')
   .replace(/(\p{L})1(?=\p{L})/gu, '$1l').replace(/\bA1l/g, 'All');
+// "1,25 X 2 tk" → 2, "3,09 x 3 tk." → 3, "2 tk x 1,49" → 2, "0,37 X 0.354 kg" → 1 (weighed)
+export function qtyOf(t) {
+  const s = String(t || '');
+  const m = /[X×*]\s*(\d+(?:[.,]\d+)?)\s*(tk|kg|g|l)?/i.exec(s);
+  if (m) {
+    if (/^(kg|g|l)$/i.test(m[2] || '')) return 1;
+    const v = parseFloat(m[1].replace(',', '.'));
+    if (Number.isInteger(v) && v >= 1 && v <= 99) return v;
+  }
+  const m2 = /^(\d{1,2})\s*tk\b/i.exec(s.trim());
+  return m2 ? +m2[1] : 1;
+}
 const vatLineRe = /^[A-Z]?\s*=\s*\d+(?:[.,]\d+)?\s*%/;
 
 /** lines: [{text, x0, y0, x1, y1}] */
@@ -97,8 +109,9 @@ export function parse(lines, now = new Date()) {
 
     let name = row.slice(0, m.index).trim();
     // second line of a long name ("Delikatesshakkliha MAKS&MOORITS," + "300g  3,99")
+    let qty = 1;
     if (pending && name && letters(name) < 3 && /,\s*$/.test(pending) && !/[X×*]/i.test(name)) name = pending + ' ' + name;
-    else if ((!name || qtyRe.test(name)) && pending) name = pending;
+    else if ((!name || qtyRe.test(name)) && pending) { qty = qtyOf(name); name = pending; }
     else if (letters(name) < 2) continue;
     else if (pending) orphans.push(pending);
 
@@ -109,8 +122,8 @@ export function parse(lines, now = new Date()) {
     if (isDiscount) value = -Math.abs(value);
     value = Math.round(value * 100) / 100;
     if (value < 0) discountsSoFar = Math.round((discountsSoFar + value) * 100) / 100;
-    if (conf < SURE) items.push({ name: cleanName(name), price: null, hint: String(Math.abs(value)) });
-    else items.push({ name: cleanName(name), price: value });
+    if (conf < SURE) items.push({ name: cleanName(name), price: null, hint: String(Math.abs(value)), qty });
+    else items.push({ name: cleanName(name), price: value, qty });
     pending = null;
   }
   if (pending) orphans.push(pending);
@@ -119,7 +132,7 @@ export function parse(lines, now = new Date()) {
   for (const o of orphans) { const n = cleanName(o); if (names.has(norm(n))) items.push({ name: n, price: null }); }
 
   fillMissingPrices(items, total);
-  return { store: findStore(rs), date: findDate(rs, now), total, items: items.map(({ name, price, guessed }) => ({ name, price, guessed: !!guessed })), rows: rs };
+  return { store: findStore(rs), date: findDate(rs, now), total, items: items.map(({ name, price, guessed, qty }) => ({ name, price, guessed: !!guessed, qty: qty || 1 })), rows: rs };
 }
 
 const r2 = n => Math.round(n * 100) / 100;

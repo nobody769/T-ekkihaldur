@@ -362,7 +362,7 @@ async function readReceipt(file) {
     const sum = p.items.reduce((s, it) => s + (it.price ?? 0), 0);
     const total = p.total ?? sum;
     draft.store = p.store; draft.date = p.date || today();
-    draft.items = p.items.map(it => ({ name: it.name, price: it.price == null ? '' : money(it.price), guess: it.guessed }));
+    draft.items = p.items.map(it => ({ name: it.name, price: it.price == null ? '' : money(it.price), guess: it.guessed, qty: String(it.qty || 1) }));
     draft.total = total ? money(total) : '';
     const missing = p.items.filter(it => it.price == null).length, guessed = p.items.filter(it => it.guessed).length;
     draft.note = !lines.length ? 'Teksti ei leitud. Pildista uuesti või sisesta käsitsi.'
@@ -410,13 +410,13 @@ function renderReview() {
   $('#store').oninput = e => d.store = e.target.value;
   $('#date').onchange = e => { if (e.target.value) { d.date = e.target.value; $('#dshow').textContent = showDate(d.date); } };
   $('#total').oninput = e => { d.total = e.target.value; checkSum(); };
-  $('#addit').onclick = () => { d.items.push({ name: '', price: '' }); drawItems(); $('#items tr:last-child input')?.focus(); };
+  $('#addit').onclick = () => { d.items.push({ name: '', price: '', qty: '1' }); drawItems(); $('#items tr:last-child input')?.focus(); };
   $('#cancel').onclick = () => { draft = null; back(); };
   $('#save').onclick = saveReceipt;
 }
 function drawItems() {
   const tb = $('#items'), d = draft;
-  tb.innerHTML = d.items.length ? d.items.map((it, i) => `<tr><td><input data-k="name" data-i="${i}" value="${esc(it.name)}" placeholder="Toode"></td><td class="p"><input data-k="price" data-i="${i}" inputmode="decimal" value="${esc(it.price)}" placeholder="?" class="${it.guess ? 'guess' : ''}"></td><td class="x"><button data-del="${i}" aria-label="Eemalda">×</button></td></tr>`).join('')
+  tb.innerHTML = d.items.length ? d.items.map((it, i) => `<tr><td><input data-k="name" data-i="${i}" value="${esc(it.name)}" placeholder="Toode"></td><td class="q"><input data-k="qty" data-i="${i}" inputmode="numeric" value="${esc(it.qty || '1')}" aria-label="Kogus (tk)"></td><td class="p"><input data-k="price" data-i="${i}" inputmode="decimal" value="${esc(it.price)}" placeholder="?" class="${it.guess ? 'guess' : ''}"></td><td class="x"><button data-del="${i}" aria-label="Eemalda">×</button></td></tr>`).join('')
     : '<tr><td style="color:var(--mute)">Ridu pole. Piisab ka ainult kogusummast.</td></tr>';
   tb.querySelectorAll('input').forEach(inp => inp.oninput = () => {
     const it = d.items[+inp.dataset.i]; it[inp.dataset.k] = inp.value;
@@ -436,11 +436,11 @@ function checkSum() {
 function saveReceipt() {
   const d = draft, total = Math.round(num(d.total) * 100) / 100;
   const items = d.items.filter(it => String(it.name).trim() || num(it.price))
-    .map(it => ({ name: String(it.name).trim(), price: String(it.price).trim() === '' ? null : Math.round(num(it.price) * 100) / 100 }));
+    .map(it => ({ name: String(it.name).trim(), price: String(it.price).trim() === '' ? null : Math.round(num(it.price) * 100) / 100, qty: Math.min(99, Math.max(1, parseInt(it.qty, 10) || 1)) }));
   if (!total && !items.length) { toast('Sisesta vähemalt kogusumma'); return; }
   const ref = d.editId ? doc(db, 'households', hid, 'receipts', d.editId) : doc(collection(db, 'households', hid, 'receipts'));
   const b = writeBatch(db);
-  const rec = { pid: d.pid || myPid(), by: d.by || user.uid, store: d.store.trim(), date: d.date || today(), total, items, hasPhoto: !!d.photo, createdAt: d.createdAt || Date.now() };
+  const rec = { pid: d.pid || myPid(), by: d.by || user.uid, store: d.store.trim(), date: d.date || today(), total, items, hasPhoto: !!d.photo, createdAt: d.createdAt || Date.now(), qtyChecked: true };
   if (d.editId) { rec.editedAt = Date.now(); rec.editedBy = user.uid; }
   b.set(ref, rec);
   if (d.photo && d.photoChanged !== false) b.set(doc(db, 'households', hid, 'photos', ref.id), { data: d.photo });
@@ -468,7 +468,7 @@ function renderDetail(r) {
   slip(`<div class="top"><span><i class="chip" style="background:${colorOf(r.pid)}"></i><b>${esc(nameOfPid(r.pid))}</b> maksis</span><button class="ghost small" id="back">Tagasi</button></div>
     <h1>${esc(r.store || 'Tšekk')}</h1><p class="sub mono">${esc(showDate(r.date))}</p>
     ${r.hasPhoto ? '<img class="thumb" id="ph" alt="Tšeki pilt" hidden>' : ''}
-    <table><tbody>${(r.items || []).map(it => `<tr><td>${esc(it.name)}</td><td class="amt">${it.price == null ? '–' : money(num(it.price))}</td></tr>`).join('')}</tbody></table>
+    <table><tbody>${(r.items || []).map(it => `<tr><td>${(it.qty || 1) > 1 ? `<b>${it.qty}×</b> ` : ''}${esc(it.name)}</td><td class="amt">${it.price == null ? '–' : money(num(it.price))}</td></tr>`).join('')}</tbody></table>
     <div class="tot"><span>KOKKU</span><span class="amt">${money(num(r.total))} €</span></div>
     <div class="row"><button id="edit">Muuda</button><button class="danger" id="del">Kustuta</button></div>`);
   $('#back').onclick = back;
@@ -477,7 +477,7 @@ function renderDetail(r) {
     if (r.hasPhoto) { try { const s = await getDoc(doc(db, 'households', hid, 'photos', r.id)); photo = s.exists() ? String(s.data().data || '') : null; } catch {} }
     draft = {
       editId: r.id, pid: r.pid, by: r.by, createdAt: r.createdAt, store: r.store || '', date: r.date || today(),
-      total: money(num(r.total)), items: (r.items || []).map(it => ({ name: it.name, price: it.price == null ? '' : money(num(it.price)) })),
+      total: money(num(r.total)), items: (r.items || []).map(it => ({ name: it.name, price: it.price == null ? '' : money(num(it.price)), qty: String(it.qty || 1) })),
       photo: photo && photo.startsWith('data:image/') ? photo : null, photoChanged: false, note: '',
     };
     go('review');
@@ -499,20 +499,20 @@ function renderDetail(r) {
 /* ---------- milk ---------- */
 // "Piim", "PIIM 2.5% FARMI 1L", "Eesti piim FARM MILK", "täispiim", "kohvipiim" – but not "Juust … FARM MILK" or "piimašokolaad".
 const isMilk = name => /piim(?![a-zõäöüšž])/i.test(String(name || '')) && !/juust|jäätis|šokol|sokol|kohvikoor/i.test(String(name || ''));
-const MILK_STEP = 20;
+const MILK_STEP = 20;   // packs
 function milkStats(rs = receipts) {
-  let sum = 0, n = 0;
-  for (const r of rs) for (const it of r.items || []) if (isMilk(it.name) && it.price != null && num(it.price) > 0) { sum += num(it.price); n++; }
-  return { sum: Math.round(sum * 100) / 100, n };
+  let packs = 0, sum = 0;
+  for (const r of rs) for (const it of r.items || []) if (isMilk(it.name)) { packs += Math.max(1, +it.qty || 1); if (it.price != null) sum += num(it.price); }
+  return { packs, sum: Math.round(sum * 100) / 100 };
 }
 const MILK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M8 2h8v3l2 3v14H6V8l2-3z"/><path d="M6 8h12"/><path d="M9 13h6v5H9z"/></svg>';
 
-/** Every 20 € spent on milk, both phones celebrate once (each phone remembers which milestones it has shown). */
+/** Every 20 packs of milk, both phones celebrate once (each phone remembers which milestones it has shown). */
 function checkMilk() {
-  const level = Math.floor(milkStats().sum / MILK_STEP);
+  const level = Math.floor(milkStats().packs / MILK_STEP);
   let seen = -1;
-  try { seen = localStorage.getItem('milkLevel-' + hid); seen = seen == null ? -1 : +seen; } catch {}
-  try { localStorage.setItem('milkLevel-' + hid, String(level)); } catch {}
+  try { seen = localStorage.getItem('milkPacks-' + hid); seen = seen == null ? -1 : +seen; } catch {}
+  try { localStorage.setItem('milkPacks-' + hid, String(level)); } catch {}
   if (seen >= 0 && level > seen && level > 0) milkParty(level * MILK_STEP);
 }
 
@@ -523,12 +523,49 @@ function milkParty(amount) {
     const x = Math.random() * 100, d = 1.6 + Math.random() * 1.6, delay = Math.random() * 0.9, sz = 10 + Math.random() * 16;
     return `<i style="left:${x}%;width:${sz}px;height:${sz * 1.3}px;animation-duration:${d}s;animation-delay:${delay}s"></i>`;
   }).join('');
-  box.innerHTML = `${drops}<div class="milkcard">${MILK_SVG}<b>${money(amount)} € piima peale!</b><span>Järjekordne ${MILK_STEP} € täis 🎉</span></div>`;
+  box.innerHTML = `${drops}<div class="milkcard">${MILK_SVG}<b>${amount} pakki piima!</b><span>Järjekordsed ${MILK_STEP} pakki täis 🎉</span></div>`;
   document.body.append(box);
   try { navigator.vibrate?.([80, 60, 80]); } catch {}
   const close = () => box.remove();
   box.onclick = close;
   setTimeout(close, 4200);
+}
+
+let backfill = null;   // { done, total } while running
+const needsQty = r => !r.qtyChecked && (r.items || []).some(it => isMilk(it.name));
+async function backfillMilkQty() {
+  if (backfill) return;
+  const todo = receipts.filter(needsQty);
+  if (!todo.length) return;
+  backfill = { done: 0, total: todo.length };
+  const prog = () => { const el = $('#milkprog'); if (el) el.textContent = `Loen vanadelt tšekkidelt piimapakke… ${backfill.done}/${backfill.total}`; };
+  prog();
+  for (const r of todo) {
+    const items = (r.items || []).map(it => ({ ...it, qty: it.qty || 1 }));
+    if (r.hasPhoto) {
+      try {
+        const ps = await getDoc(doc(db, 'households', hid, 'photos', r.id));
+        const src = ps.exists() ? String(ps.data().data || '') : '';
+        if (src.startsWith('data:image/')) {
+          const img = new Image(); img.src = src; await img.decode();
+          const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+          c.getContext('2d').drawImage(img, 0, 0);
+          const found = parse(await readLines(c)).items.filter(x => isMilk(x.name) && x.price != null);
+          for (const it of items) {
+            if (!isMilk(it.name) || it.price == null) continue;
+            const k = found.findIndex(x => Math.abs(x.price - num(it.price)) < 0.011);
+            if (k >= 0) { it.qty = found[k].qty || 1; found.splice(k, 1); }
+          }
+        }
+      } catch (e) { console.warn('backfill', r.id, e); }
+    }
+    try { await updateDoc(doc(db, 'households', hid, 'receipts', r.id), { items, qtyChecked: true }); } catch (e) { console.warn(e); }
+    backfill.done++; prog();
+  }
+  backfill = null;
+  // quantities found in old receipts are history, not a new milestone: take the new level silently
+  try { localStorage.setItem('milkPacks-' + hid, String(Math.floor(milkStats().packs / MILK_STEP))); } catch {}
+  if (view === 'stats') render();
 }
 
 /* ---------- statistics ---------- */
@@ -606,12 +643,14 @@ function renderStats() {
 
     ${(() => {
       const all = milkStats(), per = milkStats(rs);
-      const toNext = Math.round((MILK_STEP - (all.sum % MILK_STEP)) * 100) / 100;
-      const pct = (all.sum % MILK_STEP) / MILK_STEP * 100;
+      const left = MILK_STEP - (all.packs % MILK_STEP);
+      const pct = (all.packs % MILK_STEP) / MILK_STEP * 100;
+      const waiting = receipts.filter(needsQty).length;
       return `<h2>Piim</h2><div class="milkbox">
-        <div class="milkhead">${MILK_SVG}<div><b class="amt">${eur(per.sum)}</b><span>${per.n} piima · ${esc(statsPeriod === 'all' ? 'kogu aeg' : 'see periood')}</span></div></div>
+        <div class="milkhead">${MILK_SVG}<div><b>${per.packs} pakki</b><span>${eur(per.sum)} · ${esc(statsPeriod === 'all' ? 'kogu aeg' : 'see periood')}</span></div></div>
         <div class="track"><i style="width:${pct.toFixed(1)}%;background:#f1f1ee"></i></div>
-        <small>Kokku kogu aeg ${eur(all.sum)} · järgmise ${MILK_STEP} €-ni veel ${eur(toNext)}</small>
+        <small>Kokku kogu aeg ${all.packs} pakki (${eur(all.sum)}) · järgmise ${MILK_STEP} pakini veel ${left}</small>
+        <p class="note" id="milkprog" style="margin:6px 0 0">${backfill ? `Loen vanadelt tšekkidelt piimapakke… ${backfill.done}/${backfill.total}` : waiting ? `${waiting} vana tšeki pakiarv on veel lugemata…` : ''}</p>
         <button class="ghost small" id="milktest" style="margin-top:10px">Näita efekti</button></div>`;
     })()}
 
@@ -622,7 +661,8 @@ function renderStats() {
     ${topProds.length ? `<table class="tbl"><thead><tr><th>Toode</th><th>Korda</th><th>Summa</th></tr></thead><tbody>${topProds.map(v => `<tr><td>${esc(v.name)}</td><td class="n">${v.n}</td><td class="amt">${eur(v.sum)}</td></tr>`).join('')}</tbody></table>` : '<p class="sub">Ridadega tšekke pole.</p>'}`);
   $('#back').onclick = back;
   app.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { statsPeriod = b.dataset.per; render(); });
-  $('#milktest').onclick = () => milkParty(Math.max(MILK_STEP, Math.floor(milkStats().sum / MILK_STEP) * MILK_STEP));
+  $('#milktest').onclick = () => milkParty(Math.max(MILK_STEP, Math.floor(milkStats().packs / MILK_STEP) * MILK_STEP));
+  if (receipts.some(needsQty)) setTimeout(() => backfillMilkQty(), 300);
 }
 
 
@@ -651,7 +691,7 @@ async function downloadBackup() {
   const data = {
     app: 'tsekkihaldur', version: 1, exported: new Date().toISOString(),
     people: Object.fromEntries(people().map(([pid, p]) => [pid, { name: p.name, color: p.color || null }])),
-    receipts: receipts.map(r => ({ id: r.id, pid: r.pid, payer: nameOfPid(r.pid), store: r.store || '', date: r.date || '', total: num(r.total), items: (r.items || []).map(it => ({ name: it.name, price: it.price ?? null })), createdAt: r.createdAt || null })),
+    receipts: receipts.map(r => ({ id: r.id, pid: r.pid, payer: nameOfPid(r.pid), store: r.store || '', date: r.date || '', total: num(r.total), items: (r.items || []).map(it => ({ name: it.name, price: it.price ?? null, qty: it.qty || 1 })), createdAt: r.createdAt || null })),
   };
   const name = `tsekkihaldur-varukoopia-${today()}.json`;
   const file = new File([JSON.stringify(data, null, 1)], name, { type: 'application/json' });
@@ -700,8 +740,8 @@ async function restoreBackup(file) {
         b.set(doc(db, 'households', hid, 'receipts', r.id), {
           pid, by: user.uid, store: String(r.store || '').slice(0, 60), date: /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : today(),
           total: Math.round(num(r.total) * 100) / 100,
-          items: (Array.isArray(r.items) ? r.items : []).slice(0, 200).map(it => ({ name: String(it?.name || '').slice(0, 80), price: it?.price == null ? null : Math.round(num(it.price) * 100) / 100 })),
-          hasPhoto: false, createdAt: +r.createdAt || Date.now(), restoredAt: Date.now(),
+          items: (Array.isArray(r.items) ? r.items : []).slice(0, 200).map(it => ({ name: String(it?.name || '').slice(0, 80), price: it?.price == null ? null : Math.round(num(it.price) * 100) / 100, qty: Math.min(99, Math.max(1, parseInt(it?.qty, 10) || 1)) })),
+          qtyChecked: (r.items || []).some(it => it && it.qty != null), hasPhoto: false, createdAt: +r.createdAt || Date.now(), restoredAt: Date.now(),
         });
         if (++n === 400) { await b.commit(); b = writeBatch(db); n = 0; }
       }

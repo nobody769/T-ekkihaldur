@@ -112,3 +112,4 @@ td.p input.guess{color:#ffa14a;border-bottom-color:#ffa14a}
 @keyframes pop{to{transform:translate(-50%,-50%) scale(1)}}
 @keyframes mpfade{0%,85%{opacity:1}100%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.milkparty i{display:none}.milkcard{animation:none;transform:translate(-50%,-50%)}}
+td.q{width:44px}td.q input{text-align:center;padding:6px 0;font-family:ui-monospace,"SF Mono","Roboto Mono",monospace}
