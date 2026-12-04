@@ -39,6 +39,9 @@ export function qtyOf(t) {
   const m2 = /^(\d{1,2})\s*tk\b/i.exec(s.trim());
   return m2 ? +m2[1] : 1;
 }
+const colQtyRe = /^(\d{1,3}(?:[.,]\d{1,3})?)\s+-?\d{1,4}[.,]\d{2}$/;          // "3 0,55" (qty + unit price) before the line total
+const tailQtyRe = /\s+(\d{1,3}(?:[.,]\d{1,3})?)\s+-?\d{1,4}[.,]\d{2}$/;      // same, glued to the end of a name
+const colQty = t => { const v = parseFloat(String(t).replace(',', '.')); return Number.isInteger(v) && v >= 1 && v <= 99 ? v : 1; };
 const vatLineRe = /^[A-Z]?\s*=\s*\d+(?:[.,]\d+)?\s*%/;
 
 /** lines: [{text, x0, y0, x1, y1}] */
@@ -102,18 +105,27 @@ export function parse(lines, now = new Date()) {
         if (pending) orphans.push(pending);
         items.push({ name: cleanName(pname), price: null, hint: pm[1], partial: true }); pending = null; continue;
       }
+      if (pending && /\d/.test(row) && letters(row) < 3 && !/[X×*]/i.test(row) && !colQtyRe.test(row)) { pending += ' ' + row; continue; }   // "500g"
+      if (pending && items.length && letters(row) >= 2 && !totalRe.test(up)) { pending += ' ' + row; continue; }   // name over two lines
       if (pending && items.length) orphans.push(pending);
       pending = letters(row) >= 2 ? row : null; continue;
     }
     if (Math.abs(price) >= 10000) continue;
 
     let name = row.slice(0, m.index).trim();
-    // second line of a long name ("Delikatesshakkliha MAKS&MOORITS," + "300g  3,99")
-    let qty = 1;
-    if (pending && name && letters(name) < 3 && /,\s*$/.test(pending) && !/[X×*]/i.test(name)) name = pending + ' ' + name;
-    else if ((!name || qtyRe.test(name)) && pending) { qty = qtyOf(name); name = pending; }
-    else if (letters(name) < 2) continue;
-    else if (pending) orphans.push(pending);
+    let qty = 1, usedPending = false;
+    if (/[:=]\s*$/.test(name)) { pending = null; continue; }   // "SUMMA:" / "MA=" labels are not products
+    const cm = colQtyRe.exec(name), tm = !cm && letters(name) >= 2 ? tailQtyRe.exec(name) : null;
+    if (cm) {                                                     // "3 0,55  1,65" under the name (Kogus Hind Summa)
+      if (!pending) continue;
+      qty = colQty(cm[1]); name = pending; usedPending = true;
+    } else {
+      if (tm) { qty = colQty(tm[1]); name = name.slice(0, tm.index).trim(); }
+      if (pending && name && letters(name) < 3 && /,\s*$/.test(pending) && !/[X×*]/i.test(name)) { name = pending + ' ' + name; usedPending = true; }
+      else if ((!name || qtyRe.test(name)) && pending) { qty = qtyOf(name); name = pending; usedPending = true; }
+      else if (letters(name) < 2) continue;
+    }
+    if (pending && !usedPending) orphans.push(pending);
 
     let value = price;
     const isDiscount = discountWords.some(w => up.includes(w));
@@ -179,8 +191,8 @@ function findStore(rs) {
     if (c) return c.toLowerCase().replace(/(^|\s)\S/g, ch => ch.toUpperCase());
   }
   // No known chain: take the first header row that looks like a name, not a code/address/phone.
-  const junk = /^(REG|KMKR|KM\b|TEL|E-?POST|WWW|HTTP|AADRESS|KASSA|TŠEKK|TSEKK|ARVE|KVIITUNG|KLIENT|\d)/i;
-  const company = rs.slice(0, 6).find(r => /(^|\s)(AS|OÜ|OU|MTÜ|UAB|SIA|OY)\.?(\s|$)/.test(r) && !junk.test(r.trim()));
+  const junk = /^(REG|KMKR|KM\b|TEL|E-?POST|WWW|HTTP|AADRESS|KASSA|TŠEKK|TSEKK|ARVE|KVIITUNG|KLIENT|SUMMA|AEG|DEBIT|CONTACT|APPL|AUTO|\d)/i;
+  const company = rs.slice(0, 16).find(r => /(^|\s)(AS|OÜ|OU|MTÜ|UAB|SIA|OY)\.?(\s|$)/.test(r) && !junk.test(r.trim()));
   const pick = company || rs.slice(0, 6).find(r => letters(r) >= 3 && !junk.test(r.trim()) && (r.match(/\d/g) || []).length <= r.length / 3);
   return cutCodes(pick || '').replace(/(^|\s)(AS|OÜ|OU)\.?(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
 }

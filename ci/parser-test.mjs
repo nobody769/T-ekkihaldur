@@ -50,5 +50,21 @@ r = parse([{ text: 'UVIC Hiina pelmeen', x0: 0, y0: 0, x1: 200, y1: 20, conf: 0.
   { text: 'Tasuda', x0: 0, y0: 30, x1: 100, y1: 50, conf: 0.95 }, { text: '9,27', x0: 400, y0: 30, x1: 460, y1: 50, conf: 0.95 }], now);
 check('see-through', r.items.map(i => i.name), ['UVIC Hiina pelmeen']);
 
+// AIM receipt: card-terminal slip first, "Kogus Hind Summa" columns, two-line names
+r = parse(L([['Aeg : 14:33:47 Kviitung: 6662'], ['DEBIT MASTERCARD'], ['MOOK'], ['MA:', '10.51 EUR'], ['Contactless'], ['Auto.kood: 836074 T:1'],
+  ['Säilitage kviitung väljavõtte kontrolliks'], ['A1M OÜ', 'Reg.nr.14238403'], ['Arve 86533337', 'Kassa: 1703'], ['Trükitud: 04.12.2026 14:33:51'], ['Teenindaja: 1706'],
+  ['Nimetus Kogus Hind Summa'], ['Farmi Piim 2,5% kile 1L'], ['3 0,55', '1,65'], ['Taffel Hapukoore Sibulamaitselised'], ['Kartulikrõpsud 250g'], ['1 1,89', '1,89'],
+  ['A1000 Maapähkel Röstitud ja Soolatud'], ['500g'], ['1 1,59', '1,59'], ['A1000 Krõbe Maapähkel BBQ 500g'], ['1 3,39', '3,39'], ['Coca-Cola Zero 2L'], ['1 1,89', '1,89'],
+  ['Pant'], ['1 0,10', '0,10'], ['Soodustused kokku:', '2,96'], ['KOKKU EUR', '10,51'], ['Pangakaart', '10,51 EUR']]), now);
+check('aim total', r.total, 10.51);
+check('aim rows add up', Math.round(r.items.reduce((a, i) => a + i.price, 0) * 100) / 100, 10.51);
+check('aim count', r.items.length, 6);
+check('aim milk qty', [r.items[0].name, r.items[0].qty], ['Farmi Piim 2,5% kile 1L', 3]);
+check('aim date', r.date, '2026-12-04');
+check('aim store', r.store, 'A1M');
+// same receipt but the phone glued qty + unit price onto the name line
+r = parse(L([['A1M OÜ', 'Reg.nr.14238403'], ['Farmi Piim 2,5% kile 1L 3 0,55', '1,65'], ['KOKKU EUR', '1,65']]), now);
+check('glued qty', r.items.map(i => [i.name, i.qty, i.price]), [['Farmi Piim 2,5% kile 1L', 3, 1.65]]);
+
 if (fails.length) { console.log('PARSER FAILS:\n' + fails.join('\n')); process.exit(1); }
 console.log('parser tests ok');
