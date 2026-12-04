@@ -358,23 +358,27 @@ async function readReceipt(file) {
   };
   try {
     const lines = await readLines(canvasOf(bmp, 2000), onProgress);
-    const p = parse(lines);
-    const sum = p.items.reduce((s, it) => s + (it.price ?? 0), 0);
-    const total = p.total ?? sum;
-    draft.store = p.store; draft.date = p.date || today();
-    draft.items = p.items.map(it => ({ name: it.name, price: it.price == null ? '' : money(it.price), guess: it.guessed, qty: String(it.qty || 1) }));
-    draft.total = total ? money(total) : '';
-    const missing = p.items.filter(it => it.price == null).length, guessed = p.items.filter(it => it.guessed).length;
-    draft.note = !lines.length ? 'Teksti ei leitud. Pildista uuesti või sisesta käsitsi.'
-      : !p.items.length ? 'Ridu ei õnnestunud lugeda. Kontrolli summat ja lisa read käsitsi.'
-      : [p.total == null ? 'Kogusummat ei leitud, kasutasin ridade summat.' : '',
-         guessed ? `${guessed} rea hind oli loetamatu ja tuletati (sama toode / kogusumma järgi) – oranžid, kontrolli.` : '',
-         missing ? `${missing} rea hinda ei õnnestunud kindlalt lugeda – lisa see käsitsi või jäta tühjaks.` : ''].filter(Boolean).join(' ');
+    fillDraft(lines);
   } catch (e) {
     console.error(e);
     draft.note = 'Teksti lugemine ebaõnnestus (esimesel korral on vaja internetti). Sisesta andmed käsitsi.';
   }
   if (view === 'reading') go('review', 'replace');
+}
+
+function fillDraft(lines, fallbackDate = today()) {
+  const p = parse(lines);
+  const sum = p.items.reduce((s, it) => s + (it.price ?? 0), 0);
+  const total = p.total ?? sum;
+  draft.store = p.store; draft.date = p.date || fallbackDate;
+  draft.items = p.items.map(it => ({ name: it.name, price: it.price == null ? '' : money(it.price), guess: it.guessed, qty: String(it.qty || 1) }));
+  draft.total = total ? money(total) : '';
+  const missing = p.items.filter(it => it.price == null).length, guessed = p.items.filter(it => it.guessed).length;
+  draft.note = !lines.length ? 'Teksti ei leitud. Pildista uuesti või sisesta käsitsi.'
+    : !p.items.length ? 'Ridu ei õnnestunud lugeda. Kontrolli summat ja lisa read käsitsi.'
+    : [p.total == null ? 'Kogusummat ei leitud, kasutasin ridade summat.' : '',
+       guessed ? `${guessed} rea hind oli loetamatu ja tuletati (sama toode / kogusumma järgi) – oranžid, kontrolli.` : '',
+       missing ? `${missing} rea hinda ei õnnestunud kindlalt lugeda – lisa see käsitsi või jäta tühjaks.` : ''].filter(Boolean).join(' ');
 }
 
 function renderReading() {
@@ -465,13 +469,14 @@ function renderList() {
   app.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { openId = b.dataset.id; go('list', 'push'); });
 }
 function renderDetail(r) {
-  slip(`<div class="top"><span><i class="chip" style="background:${colorOf(r.pid)}"></i><b>${esc(nameOfPid(r.pid))}</b> maksis</span><button class="ghost small" id="back">Tagasi</button></div>
+  slip(`<div class="top"><span><i class="chip" style="background:${colorOf(r.pid)}"></i><b>${esc(nameOfPid(r.pid))}</b> maksis</span><span style="display:flex;gap:8px">${r.hasPhoto ? '<button class="ghost small" id="rescan" aria-label="Loe pildilt uuesti">↻ Loe uuesti</button>' : ''}<button class="ghost small" id="back">Tagasi</button></span></div>
     <h1>${esc(r.store || 'Tšekk')}</h1><p class="sub mono">${esc(showDate(r.date))}</p>
     ${r.hasPhoto ? '<img class="thumb" id="ph" alt="Tšeki pilt" hidden>' : ''}
     <table><tbody>${(r.items || []).map(it => `<tr><td>${(it.qty || 1) > 1 ? `<b>${it.qty}×</b> ` : ''}${esc(it.name)}</td><td class="amt">${it.price == null ? '–' : money(num(it.price))}</td></tr>`).join('')}</tbody></table>
     <div class="tot"><span>KOKKU</span><span class="amt">${money(num(r.total))} €</span></div>
     <div class="row"><button id="edit">Muuda</button><button class="danger" id="del">Kustuta</button></div>`);
   $('#back').onclick = back;
+  if (r.hasPhoto) $('#rescan').onclick = () => rescan(r);
   $('#edit').onclick = async () => {
     let photo = null;
     if (r.hasPhoto) { try { const s = await getDoc(doc(db, 'households', hid, 'photos', r.id)); photo = s.exists() ? String(s.data().data || '') : null; } catch {} }
@@ -786,6 +791,28 @@ async function wipeAll() {
   try { await auth.currentUser?.delete(); } catch {}
   try { await terminate(db); await clearIndexedDbPersistence(db); } catch {}
   location.replace(location.pathname);
+}
+
+/** Read a saved receipt's photo again with the current reader and open the result for checking (same receipt, same payer). */
+async function rescan(r) {
+  let photo = null;
+  try { const s = await getDoc(doc(db, 'households', hid, 'photos', r.id)); photo = s.exists() ? String(s.data().data || '') : null; } catch {}
+  if (!photo || !photo.startsWith('data:image/')) return toast('Pilti ei leitud');
+  draft = { editId: r.id, pid: r.pid, by: r.by, createdAt: r.createdAt, store: '', date: r.date || today(), total: '', items: [], photo, preview: photo, photoChanged: false, note: '' };
+  go('reading');
+  const onProgress = p => {
+    const st = $('#st'), bar = $('#bar');
+    if (view !== 'reading' || !st) return;
+    if (p < 1 && p > 0) { st.textContent = `Laen lugemismootorit… ${Math.round(p * 100)}%`; bar.style.width = Math.round(p * 100) + '%'; }
+    else { st.textContent = 'Loen tšekki…'; bar.style.width = '100%'; }
+  };
+  try {
+    const img = new Image(); img.src = photo; await img.decode();
+    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    c.getContext('2d').drawImage(img, 0, 0);
+    fillDraft(await readLines(c, onProgress), r.date || today());
+  } catch (e) { console.error(e); draft.note = 'Uuesti lugemine ebaõnnestus.'; }
+  if (view === 'reading') go('review', 'replace');
 }
 
 function confirmBox(text, yes) {
